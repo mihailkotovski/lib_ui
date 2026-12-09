@@ -17,6 +17,10 @@
 #include <QtWidgets/QApplication>
 #include <QtGui/QClipboard>
 
+// OpexGram includes
+#include "opex/opex_input_animator.h"
+
+
 namespace Ui {
 namespace {
 
@@ -90,9 +94,14 @@ MaskedInputField::MaskedInputField(
 	connect(this, SIGNAL(cursorPositionChanged(int,int)), this, SLOT(onCursorPositionChanged(int,int)));
 
 	connect(this, SIGNAL(textEdited(QString)), this, SLOT(onTextEdited()));
-	connect(this, &MaskedInputField::selectionChanged, [] {
+	connect(this, &MaskedInputField::selectionChanged, [this] {
 		Integration::Instance().textActionsUpdated();
+		if (const auto animator = Opex::LineEditAnimator::For(this)) {
+			animator->onCursorMoved();
+		}
 	});
+
+	new Opex::LineEditAnimator(this);
 
 	setStyle(InputStyle::instance());
 	QLineEdit::setTextMargins(0, 0, 0, 0);
@@ -112,6 +121,9 @@ void MaskedInputField::updatePalette() {
 	p.setColor(QPalette::Highlight, st::msgInBgSelected->c);
 	p.setColor(QPalette::HighlightedText, st::historyTextInFgSelected->c);
 	setPalette(p);
+	if (const auto animator = Opex::LineEditAnimator::For(this)) {
+		animator->onPaletteChanged();
+	}
 }
 
 void MaskedInputField::setCorrectedText(QString &now, int &nowCursor, const QString &newText, int newPos) {
@@ -220,7 +232,12 @@ void MaskedInputField::paintEvent(QPaintEvent *e) {
 	}
 
 	paintAdditionalPlaceholder(p);
-	QLineEdit::paintEvent(e);
+	if (const auto animator = Opex::LineEditAnimator::For(this);
+		animator && animator->wantsCustomPaint(!_lastPreEditText.isEmpty())) {
+		animator->paint(p, r, _textMargins);
+	} else {
+		QLineEdit::paintEvent(e);
+	}
 }
 
 QString MaskedInputField::getDisplayedText() const {
@@ -256,12 +273,18 @@ void MaskedInputField::focusInEvent(QFocusEvent *e) {
 	_borderAnimationStart = (e->reason() == Qt::MouseFocusReason) ? mapFromGlobal(QCursor::pos()).x() : (width() / 2);
 	setFocused(true);
 	QLineEdit::focusInEvent(e);
+	if (const auto animator = Opex::LineEditAnimator::For(this)) {
+		animator->onFocusChanged(true);
+	}
 	focused();
 }
 
 void MaskedInputField::focusOutEvent(QFocusEvent *e) {
 	setFocused(false);
 	QLineEdit::focusOutEvent(e);
+	if (const auto animator = Opex::LineEditAnimator::For(this)) {
+		animator->onFocusChanged(false);
+	}
 	blurred();
 }
 
@@ -432,6 +455,9 @@ void MaskedInputField::onTextEdited() {
 	_oldtext = newText;
 	_oldcursor = newCursor;
 	if (wasText != _oldtext) changed();
+	if (const auto animator = Opex::LineEditAnimator::For(this)) {
+		animator->onTextEdited(wasText, _oldtext);
+	}
 	startPlaceholderAnimation();
 
 	Integration::Instance().textActionsUpdated();
@@ -439,12 +465,18 @@ void MaskedInputField::onTextEdited() {
 
 void MaskedInputField::onTextChange(const QString &text) {
 	_oldtext = QLineEdit::text();
+	if (const auto animator = Opex::LineEditAnimator::For(this)) {
+		animator->onTextChanged(_oldtext);
+	}
 	setErrorShown(false);
 	Integration::Instance().textActionsUpdated();
 }
 
 void MaskedInputField::onCursorPositionChanged(int oldPosition, int position) {
 	_oldcursor = position;
+	if (const auto animator = Opex::LineEditAnimator::For(this)) {
+		animator->onCursorMoved();
+	}
 }
 
 } // namespace Ui

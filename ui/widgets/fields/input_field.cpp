@@ -43,6 +43,10 @@
 
 #include <crl/crl_async.h>
 
+// OpexGram includes
+#include "opex/opex_input_animator.h"
+
+
 namespace Ui {
 namespace {
 
@@ -1639,6 +1643,8 @@ private:
 	not_null<InputField*> outer() const {
 		return static_cast<InputField*>(parentWidget());
 	}
+	std::unique_ptr<Opex::TextEditAnimator> _animator;
+	bool _suppressTextAnimation = false;
 	friend class InputField;
 
 };
@@ -2001,12 +2007,18 @@ InputField::InputField(
 				cursor.selectionEnd(),
 			});
 		}
+		if (_inner->_animator) {
+			_inner->_animator->onCursorMoved();
+		}
 	}, lifetime());
 	base::qt_signal_producer(
 		_inner.get(),
 		&Inner::selectionChanged
-	) | rpl::on_next([] {
+	) | rpl::on_next([=] {
 		Integration::Instance().textActionsUpdated();
+		if (_inner->_animator) {
+			_inner->_animator->onCursorMoved();
+		}
 	}, lifetime());
 	base::qt_signal_producer(
 		&_pasteShortcut,
@@ -2021,6 +2033,14 @@ InputField::InputField(
 	_scrollTop = bar->value();
 	connect(bar, &QScrollBar::valueChanged, [=] {
 		_scrollTop = bar->value();
+		if (_inner->_animator) {
+			_inner->_animator->onScrollChanged();
+		}
+	});
+	connect(_inner->horizontalScrollBar(), &QScrollBar::valueChanged, [=] {
+		if (_inner->_animator) {
+			_inner->_animator->onScrollChanged();
+		}
 	});
 
 	setCursor(style::cur_text);
@@ -2029,6 +2049,8 @@ InputField::InputField(
 	if (!value.text.isEmpty()) {
 		setTextWithTags(value, HistoryAction::Clear);
 	}
+
+	_inner->_animator = std::make_unique<Opex::TextEditAnimator>(_inner.get());
 
 	startBorderAnimation();
 	startPlaceholderAnimation();
@@ -2161,6 +2183,9 @@ void InputField::updatePalette() {
 	p.setColor(QPalette::Highlight, st::msgInBgSelected->c);
 	p.setColor(QPalette::HighlightedText, st::historyTextInFgSelected->c);
 	_inner->setPalette(p);
+	if (_inner->_animator) {
+		_inner->_animator->onPaletteChanged();
+	}
 
 	_defaultCharFormat.merge(PrepareTagFormat(
 		_st,
@@ -2329,7 +2354,10 @@ void InputField::customEmojiRepaint() {
 void InputField::paintEventInner(QPaintEvent *e) {
 	_customEmojiRepaintScheduled = false;
 	paintQuotes(e);
-	_inner->QTextEdit::paintEvent(e);
+	if (!_inner->_animator
+		|| !_inner->_animator->handlePaint(e, !_lastPreEditText.isEmpty())) {
+		_inner->QTextEdit::paintEvent(e);
+	}
 #ifndef QT_SPELLCHECK_UNDERLINE_FROM_CHROME
 	paintMisspelled(e);
 #endif // !QT_SPELLCHECK_UNDERLINE_FROM_CHROME
@@ -3268,12 +3296,18 @@ void InputField::focusInEventInner(QFocusEvent *e) {
 		: (width() / 2);
 	setFocused(true);
 	_inner->QTextEdit::focusInEvent(e);
+	if (_inner->_animator) {
+		_inner->_animator->onFocusChanged(true);
+	}
 	_focusedChanges.fire(true);
 }
 
 void InputField::focusOutEventInner(QFocusEvent *e) {
 	setFocused(false);
 	_inner->QTextEdit::focusOutEvent(e);
+	if (_inner->_animator) {
+		_inner->_animator->onFocusChanged(false);
+	}
 	_focusedChanges.fire(false);
 }
 
@@ -4112,6 +4146,9 @@ void InputField::handleContentsChanged() {
 			object->clearEmoji();
 		}
 	}
+	if (_inner->_animator) {
+		_inner->_animator->onDocumentChanged(_inner->_suppressTextAnimation);
+	}
 	Integration::Instance().textActionsUpdated();
 }
 
@@ -4281,10 +4318,15 @@ void InputField::setTextWithTags(
 	} else {
 		cursor.beginEditBlock();
 	}
+	const auto prevSuppress = _inner->_suppressTextAnimation;
+	if (historyAction == HistoryAction::Clear) {
+		_inner->_suppressTextAnimation = true;
+	}
 	cursor.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
 	cursor.insertText(prepared.text, _defaultCharFormat);
 	cursor.movePosition(QTextCursor::End);
 	cursor.endEditBlock();
+	_inner->_suppressTextAnimation = prevSuppress;
 	if (historyAction == HistoryAction::Clear) {
 		document->setUndoRedoEnabled(true);
 	}
@@ -4411,7 +4453,13 @@ TextWithTags InputField::getTextWithAppliedMarkdown() const {
 }
 
 void InputField::clear() {
+	const auto prevSuppress = _inner->_suppressTextAnimation;
+	_inner->_suppressTextAnimation = true;
 	_inner->clear();
+	_inner->_suppressTextAnimation = prevSuppress;
+	if (_inner->_animator) {
+		_inner->_animator->clearGlyphs();
+	}
 	startPlaceholderAnimation();
 	if (const auto object = _customObject.get()) {
 		object->clearEmoji();

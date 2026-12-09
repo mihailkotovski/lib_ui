@@ -39,6 +39,11 @@ PRIVATE
     ayu/ayu_ui_settings.cpp
     ayu/ayu_ui_settings.h
 
+    opex/opex_input_animator.cpp
+    opex/opex_input_animator.h
+    opex/opex_text_animation_config.cpp
+    opex/opex_text_animation_config.h
+
     ui/accessible/ui_accessible_factory.cpp
     ui/accessible/ui_accessible_factory.h
     ui/accessible/ui_accessible_item.cpp
