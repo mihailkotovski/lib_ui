@@ -38,14 +38,19 @@ public:
 
 private:
 	void setupButtons();
+	void setPressedIndex(int index);
 	void paint();
 
 	const style::PillTabs &_st;
 	std::vector<QString> _labels;
 	int _activeIndex = 0;
+	int _pressedIndex = -1;
+	int _lastPressedIndex = -1;
 	float64 _showProgress = 1.;
 	float64 _showOpacity = 1.;
 	Animations::Simple _animation;
+	Animations::Simple _slidePhase;
+	Animations::Simple _pressAnimation;
 	float64 _animatedPosition = 0.;
 	rpl::event_stream<int> _activeIndexChanges;
 

@@ -19,6 +19,12 @@
 
 #include <QtGui/QtEvents>
 
+// OpexGram includes
+#include "opex/opex_expressive_ui.h"
+
+#include <algorithm>
+#include <cmath>
+
 namespace Ui {
 namespace {
 
@@ -311,6 +317,31 @@ RoundButton::RoundButton(
 		accessibilityNameChanged();
 		resizeToText(text);
 	}, lifetime());
+	Opex::ExpressiveUiConfigChanges(
+	) | rpl::on_next([=] {
+		_pressAnimation.stop();
+		update();
+	}, lifetime());
+}
+
+void RoundButton::onStateChanged(State was, StateChangeSource source) {
+	RippleButton::onStateChanged(was, source);
+	const auto wasDown = static_cast<bool>(was & StateFlag::Down);
+	const auto down = isDown();
+	if (down == wasDown) {
+		return;
+	}
+	if (!Opex::GetExpressiveUiConfig().morphButtons || isDisabled()) {
+		_pressAnimation.stop();
+		return;
+	}
+	const auto current = _pressAnimation.value(wasDown ? 1. : 0.);
+	_pressAnimation.start(
+		[this] { update(); },
+		current,
+		down ? 1. : 0.,
+		down ? 115 : 280,
+		down ? Opex::ExpressiveEffectsFast() : Opex::ExpressiveSpatialFast());
 }
 
 void RoundButton::setTextTransform(RoundButtonTextTransform transform) {
@@ -483,9 +514,69 @@ void RoundButton::paintEvent(QPaintEvent *e) {
 	if (_fullWidthOverride < 0) {
 		rounded = QRect(0, rounded.top(), innerWidth - _fullWidthOverride, rounded.height());
 	}
-	const auto drawRect = [&](const RoundRect &rect) {
-		const auto fill = myrtlrect(rounded);
+	const auto expressive = Opex::GetExpressiveUiConfig().morphButtons
+		&& !isDisabled();
+	const auto pressRaw = expressive
+		? _pressAnimation.value(isDown() ? 1. : 0.)
+		: 0.;
+	const auto useMorph = expressive && (std::abs(pressRaw) > 0.001);
+	const auto press = std::clamp(pressRaw, -0.14, 1.15);
+
+	const auto fillRect = myrtlrect(rounded);
+	auto morphPath = QPainterPath();
+	auto morphScale = 1.;
+	if (useMorph && !fillRect.isEmpty()) {
+		const auto halfH = fillRect.height() * 0.5;
+		const auto morphCorner = [&](float64 baseR) {
+			const auto targetR = (baseR >= halfH * 0.45)
+				? std::clamp(halfH * 0.42, 5., std::max(5., halfH - 3.))
+				: std::min(halfH, baseR + std::clamp(halfH * 0.35, 3.5, 7.));
+			return std::clamp(baseR + (targetR - baseR) * press, 2., halfH);
+		};
+		auto fillF = QRectF(fillRect);
+		if (_penOverride && _penOverride->style() != Qt::NoPen) {
+			const auto inset = _penOverride->widthF() * 0.5;
+			fillF.adjust(inset, inset, -inset, -inset);
+		}
 		if (_fullRadius) {
+			const auto r = morphCorner(halfH);
+			morphPath = Opex::ExpressiveRoundedRectPath(fillF, r, r, r, r);
+		} else if (_cornerRadii) {
+			const auto &c = *_cornerRadii;
+			morphPath = Opex::ExpressiveRoundedRectPath(
+				fillF,
+				morphCorner(c[0]),
+				morphCorner(c[1]),
+				morphCorner(c[3]),
+				morphCorner(c[2]));
+		} else {
+			const auto baseR = float64(_st.radius ? _st.radius : st::buttonRadius);
+			const auto r = morphCorner(baseR);
+			morphPath = Opex::ExpressiveRoundedRectPath(fillF, r, r, r, r);
+		}
+		const auto minPad = std::min({
+			_st.padding.left(),
+			_st.padding.top(),
+			_st.padding.right(),
+			_st.padding.bottom(),
+		});
+		const auto maxScale = (minPad >= 2) ? 1.008 : 1.0;
+		morphScale = std::clamp(1. - 0.032 * press, 0.955, maxScale);
+		p.save();
+		const auto center = QRectF(fillRect).center();
+		p.translate(center);
+		p.scale(morphScale, morphScale);
+		p.translate(-center);
+	}
+
+	const auto drawRect = [&](const RoundRect &rect) {
+		const auto fill = fillRect;
+		if (useMorph && !morphPath.isEmpty()) {
+			PainterHighQualityEnabler hq(p);
+			p.setPen(_penOverride ? *_penOverride : Qt::NoPen);
+			p.setBrush(_brushOverride ? *_brushOverride : rect.color()->b);
+			p.drawPath(morphPath);
+		} else if (_fullRadius) {
 			const auto radius = rounded.height() / 2;
 			PainterHighQualityEnabler hq(p);
 			p.setPen(_penOverride ? *_penOverride : Qt::NoPen);
@@ -512,8 +603,18 @@ void RoundButton::paintEvent(QPaintEvent *e) {
 			rect.paint(p, fill);
 		}
 	};
+	const auto paintMorphedRipple = [&](const QPoint &pos, const QColor *color) {
+		if (useMorph && !morphPath.isEmpty()) {
+			p.save();
+			p.setClipPath(morphPath, Qt::IntersectClip);
+			paintRipple(p, pos, color);
+			p.restore();
+		} else {
+			paintRipple(p, pos, color);
+		}
+	};
 	if (_penOverride && !_rippleOverride) {
-		paintRipple(p, rounded.topLeft());
+		paintMorphedRipple(rounded.topLeft(), nullptr);
 	}
 	drawRect(_roundRect);
 
@@ -524,8 +625,7 @@ void RoundButton::paintEvent(QPaintEvent *e) {
 	}
 
 	if (!_penOverride || _rippleOverride) {
-		paintRipple(
-			p,
+		paintMorphedRipple(
 			rounded.topLeft(),
 			_rippleOverride ? &*_rippleOverride : nullptr);
 	}
@@ -578,6 +678,9 @@ void RoundButton::paintEvent(QPaintEvent *e) {
 			? _st.iconOver
 			: _st.icon;
 		current.paint(p, QPoint(iconLeft, iconTop), width());
+	}
+	if (useMorph && !fillRect.isEmpty()) {
+		p.restore();
 	}
 }
 

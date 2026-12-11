@@ -18,8 +18,99 @@
 
 #include "ayu/ayu_ui_settings.h"
 
+// OpexGram includes
+#include "opex/opex_expressive_ui.h"
+
+#include <algorithm>
+#include <cmath>
+
 namespace Ui {
 namespace {
+
+constexpr auto kExpressiveCheckDurationMs = 280;
+
+[[nodiscard]] float64 EaseOutCubic01(float64 t) {
+	const auto u = std::clamp(t, 0., 1.);
+	const auto inv = 1. - u;
+	return 1. - inv * inv * inv;
+}
+
+[[nodiscard]] float64 ComputeExpressiveCheckScale(bool checked, float64 phase) {
+	if (phase <= 0. || phase >= 1.) {
+		return 1.;
+	}
+	if (checked) {
+		constexpr auto kDipEnd = 0.22;
+		constexpr auto kDipDepth = 0.14;
+		if (phase < kDipEnd) {
+			const auto u = phase / kDipEnd;
+			return 1. - kDipDepth * std::sin(M_PI * 0.5 * u);
+		}
+		const auto u = (phase - kDipEnd) / (1. - kDipEnd);
+		const auto spring = Opex::EvaluateExpressiveSpring(u, 0.46, 10.2);
+		return std::min(1.035, (1. - kDipDepth) + kDipDepth * spring);
+	}
+	const auto u = std::clamp(phase / 0.65, 0., 1.);
+	return 1. - 0.06 * std::sin(M_PI * u);
+}
+
+void PaintExpressiveCheckmark(
+		QPainter &p,
+		const QRectF &boxRect,
+		float64 strokeProgress,
+		const QColor &fillColor) {
+	const auto progress = std::clamp(strokeProgress, 0., 1.);
+	if (progress <= 0.005) {
+		return;
+	}
+	const auto w = boxRect.width();
+	const auto h = boxRect.height();
+	const auto p0 = QPointF(boxRect.x() + w * 0.26, boxRect.y() + h * 0.52);
+	const auto p1 = QPointF(boxRect.x() + w * 0.43, boxRect.y() + h * 0.69);
+	const auto p2 = QPointF(boxRect.x() + w * 0.75, boxRect.y() + h * 0.34);
+
+	const auto dx1 = p1.x() - p0.x();
+	const auto dy1 = p1.y() - p0.y();
+	const auto l1 = std::hypot(dx1, dy1);
+	const auto dx2 = p2.x() - p1.x();
+	const auto dy2 = p2.y() - p1.y();
+	const auto l2 = std::hypot(dx2, dy2);
+	const auto total = l1 + l2;
+	if (total <= 0.) {
+		return;
+	}
+
+	const auto drawn = progress * total;
+	QPainterPath path;
+	path.moveTo(p0);
+	if (drawn <= l1) {
+		const auto k = drawn / l1;
+		path.lineTo(p0.x() + dx1 * k, p0.y() + dy1 * k);
+	} else {
+		path.lineTo(p1);
+		const auto k = std::clamp((drawn - l1) / l2, 0., 1.);
+		path.lineTo(p1.x() + dx2 * k, p1.y() + dy2 * k);
+	}
+
+	auto checkColor = st::overviewCheckFgActive->c;
+	const auto bgLum = (0.299 * fillColor.redF())
+		+ (0.587 * fillColor.greenF())
+		+ (0.114 * fillColor.blueF());
+	const auto fgLum = (0.299 * checkColor.redF())
+		+ (0.587 * checkColor.greenF())
+		+ (0.114 * checkColor.blueF());
+	if (std::abs(bgLum - fgLum) < 0.32) {
+		checkColor = Opex::ExpressiveContrastFg(fillColor);
+	}
+
+	auto pen = QPen(checkColor);
+	pen.setWidthF(std::max(1.8, std::min(w, h) * 0.105));
+	pen.setCapStyle(Qt::RoundCap);
+	pen.setJoinStyle(Qt::RoundJoin);
+	p.setPen(pen);
+	p.setBrush(Qt::NoBrush);
+	p.drawPath(path);
+}
 
 int SwitchShift(not_null<const style::Toggle *> st) {
 	return AyuUiSettings::isMaterialSwitches() ? st->shift : st::defaultToggleShift;
@@ -54,12 +145,29 @@ void AbstractCheckView::setChecked(bool checked, anim::type animated) {
 			_updateCallback();
 		}
 	} else if (changed) {
+		const auto expressive = useExpressiveMotion();
+		const auto duration = expressive
+			? std::max(_duration, kExpressiveCheckDurationMs)
+			: (AyuUiSettings::isMaterialSwitches() ? _duration : st::defaultToggleDuration);
+		const auto &curve = expressive
+			? Opex::ExpressiveEffectsFast()
+			: (AyuUiSettings::isMaterialSwitches() ? anim::easeOutCubic : anim::linear);
 		_toggleAnimation.start(
 			[=] { if (_updateCallback) _updateCallback(); },
 			_checked ? 0. : 1.,
 			_checked ? 1. : 0.,
-			AyuUiSettings::isMaterialSwitches() ? _duration : st::defaultToggleDuration,
-			AyuUiSettings::isMaterialSwitches() ? anim::easeOutCubic : anim::linear);
+			duration,
+			curve);
+		if (expressive) {
+			_expressiveAnimation.start(
+				[=] { if (_updateCallback) _updateCallback(); },
+				0.,
+				1.,
+				duration,
+				anim::linear);
+		} else {
+			_expressiveAnimation.stop();
+		}
 	}
 	checkedChangedHook(animated);
 	if (changed) {
@@ -79,6 +187,7 @@ void AbstractCheckView::update() {
 
 void AbstractCheckView::finishAnimating() {
 	_toggleAnimation.stop();
+	_expressiveAnimation.stop();
 }
 
 float64 AbstractCheckView::currentAnimationValue() {
@@ -86,7 +195,17 @@ float64 AbstractCheckView::currentAnimationValue() {
 }
 
 bool AbstractCheckView::animating() const {
-	return _toggleAnimation.animating();
+	return _toggleAnimation.animating() || _expressiveAnimation.animating();
+}
+
+float64 AbstractCheckView::expressiveAnimationPhase() const {
+	return _expressiveAnimation.animating()
+		? _expressiveAnimation.value(1.)
+		: 1.;
+}
+
+bool AbstractCheckView::expressiveAnimating() const {
+	return _expressiveAnimation.animating();
 }
 
 ToggleView::ToggleView(
@@ -261,7 +380,70 @@ void CheckView::setStyle(const style::Check &st) {
 	_st = &st;
 }
 
+bool CheckView::useExpressiveMotion() const {
+	return Opex::GetExpressiveUiConfig().checksAndRadios;
+}
+
 void CheckView::paint(QPainter &p, int left, int top, int outerWidth) {
+	if (Opex::GetExpressiveUiConfig().checksAndRadios) {
+		const auto isChecked = checked();
+		const auto isAnim = expressiveAnimating();
+		const auto phase = expressiveAnimationPhase();
+		const auto fillProgress = !isAnim
+			? (isChecked ? 1. : 0.)
+			: isChecked
+			? EaseOutCubic01(phase / 0.44)
+			: (1. - EaseOutCubic01((phase - 0.12) / 0.56));
+		const auto checkProgress = !isAnim
+			? (isChecked ? 1. : 0.)
+			: isChecked
+			? EaseOutCubic01((phase - 0.18) / 0.70)
+			: (1. - EaseOutCubic01(phase / 0.36));
+		const auto scale = isAnim
+			? ComputeExpressiveCheckScale(isChecked, phase)
+			: 1.;
+
+		const auto baseRect = style::rtlrect(
+			QRectF(left, top, _st->diameter, _st->diameter),
+			outerWidth);
+		const auto center = baseRect.center();
+		const auto strokeHalf = _st->thickness / 2.;
+		const auto boxRect = baseRect.marginsRemoved(
+			QMarginsF(strokeHalf, strokeHalf, strokeHalf, strokeHalf));
+
+		const auto baseRadius = std::clamp(
+			_st->diameter * 0.25,
+			3.5,
+			6.0);
+		const auto morphBonus = (scale < 1.) ? ((1. - scale) * 6.0) : 0.;
+		const auto radius = std::min(
+			boxRect.width() * 0.5,
+			baseRadius + morphBonus);
+
+		const auto accentColor = _untoggledOverride
+			? anim::color(*_untoggledOverride, _st->toggledFg, fillProgress)
+			: anim::color(_st->untoggledFg, _st->toggledFg, fillProgress);
+
+		p.save();
+		PainterHighQualityEnabler hq(p);
+		if (std::abs(scale - 1.) > 0.001) {
+			p.translate(center);
+			p.scale(scale, scale);
+			p.translate(-center);
+		}
+		auto pen = QPen(accentColor);
+		pen.setWidthF(_st->thickness);
+		p.setPen(pen);
+		p.setBrush(anim::brush(_st->bg, accentColor, fillProgress));
+		p.drawRoundedRect(boxRect, radius, radius);
+
+		if (checkProgress > 0.005) {
+			PaintExpressiveCheckmark(p, baseRect, checkProgress, _st->toggledFg->c);
+		}
+		p.restore();
+		return;
+	}
+
 	auto toggled = currentAnimationValue();
 	auto pen = _untoggledOverride
 		? anim::pen(*_untoggledOverride, _st->toggledFg, toggled)
@@ -360,7 +542,61 @@ void RoundCheckView::setStyle(const style::Check &st) {
 	_st = &st;
 }
 
+bool RoundCheckView::useExpressiveMotion() const {
+	return Opex::GetExpressiveUiConfig().checksAndRadios;
+}
+
 void RoundCheckView::paint(QPainter &p, int left, int top, int outerWidth) {
+	if (Opex::GetExpressiveUiConfig().checksAndRadios) {
+		const auto isChecked = checked();
+		const auto isAnim = expressiveAnimating();
+		const auto phase = expressiveAnimationPhase();
+		const auto fillProgress = !isAnim
+			? (isChecked ? 1. : 0.)
+			: isChecked
+			? EaseOutCubic01(phase / 0.44)
+			: (1. - EaseOutCubic01((phase - 0.12) / 0.56));
+		const auto checkProgress = !isAnim
+			? (isChecked ? 1. : 0.)
+			: isChecked
+			? EaseOutCubic01((phase - 0.18) / 0.70)
+			: (1. - EaseOutCubic01(phase / 0.36));
+		const auto scale = isAnim
+			? ComputeExpressiveCheckScale(isChecked, phase)
+			: 1.;
+
+		const auto baseRect = style::rtlrect(
+			QRectF(left, top, _st->diameter, _st->diameter),
+			outerWidth);
+		const auto center = baseRect.center();
+		const auto remove = _st->thickness / 2.;
+		const auto circleRect = baseRect.marginsRemoved(
+			QMarginsF(remove, remove, remove, remove));
+
+		const auto accentColor = _untoggledOverride
+			? anim::color(*_untoggledOverride, _st->toggledFg, fillProgress)
+			: anim::color(_st->untoggledFg, _st->toggledFg, fillProgress);
+
+		p.save();
+		PainterHighQualityEnabler hq(p);
+		if (std::abs(scale - 1.) > 0.001) {
+			p.translate(center);
+			p.scale(scale, scale);
+			p.translate(-center);
+		}
+		auto pen = QPen(accentColor);
+		pen.setWidthF(_st->thickness);
+		p.setPen(pen);
+		p.setBrush(anim::brush(_st->bg, accentColor, fillProgress));
+		p.drawEllipse(circleRect);
+
+		if (checkProgress > 0.005) {
+			PaintExpressiveCheckmark(p, baseRect, checkProgress, _st->toggledFg->c);
+		}
+		p.restore();
+		return;
+	}
+
 	auto toggled = currentAnimationValue();
 	auto pen = _untoggledOverride
 		? anim::pen(*_untoggledOverride, _st->toggledFg, toggled)
@@ -422,8 +658,81 @@ void RadioView::setStyle(const style::Radio &st) {
 	_st = &st;
 }
 
+bool RadioView::useExpressiveMotion() const {
+	return Opex::GetExpressiveUiConfig().checksAndRadios;
+}
+
 void RadioView::paint(QPainter &p, int left, int top, int outerWidth) {
 	PainterHighQualityEnabler hq(p);
+
+	if (Opex::GetExpressiveUiConfig().checksAndRadios) {
+		const auto isChecked = checked();
+		const auto isAnim = expressiveAnimating();
+		const auto phase = expressiveAnimationPhase();
+		const auto colorProgress = !isAnim
+			? (isChecked ? 1. : 0.)
+			: isChecked
+			? EaseOutCubic01(phase / 0.45)
+			: (1. - EaseOutCubic01(phase / 0.55));
+		const auto ringScale = isAnim
+			? ComputeExpressiveCheckScale(isChecked, phase)
+			: 1.;
+		const auto dotSpring = !isAnim
+			? (isChecked ? 1. : 0.)
+			: isChecked
+			? Opex::EvaluateExpressiveSpring(
+				std::clamp((phase - 0.08) / 0.92, 0., 1.),
+				0.46,
+				10.5)
+			: (1. - EaseOutCubic01(phase / 0.52));
+
+		const auto activeColor = _toggledOverride
+			? (_untoggledOverride
+				? anim::color(*_untoggledOverride, *_toggledOverride, colorProgress)
+				: anim::color(_st->untoggledFg, *_toggledOverride, colorProgress))
+			: (_untoggledOverride
+				? anim::color(*_untoggledOverride, _st->toggledFg, colorProgress)
+				: anim::color(_st->untoggledFg, _st->toggledFg, colorProgress));
+
+		const auto baseRect = style::rtlrect(
+			QRectF(left, top, _st->diameter, _st->diameter),
+			outerWidth);
+		const auto center = baseRect.center();
+		const auto skip = (_st->outerSkip / 10.) + (_st->thickness / 2.);
+		const auto outerRect = baseRect.marginsRemoved(
+			QMarginsF(skip, skip, skip, skip));
+
+		p.save();
+		if (std::abs(ringScale - 1.) > 0.001) {
+			p.translate(center);
+			p.scale(ringScale, ringScale);
+			p.translate(-center);
+		}
+		auto pen = QPen(activeColor);
+		pen.setWidthF(_st->thickness);
+		p.setPen(pen);
+		p.setBrush(_st->bg);
+		p.drawEllipse(outerRect);
+
+		if (dotSpring > 0.005) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(activeColor);
+			const auto targetRadius = std::max(
+				0.,
+				(_st->diameter / 2.) - (_st->skip / 10.));
+			const auto maxSafeRadius = std::max(
+				targetRadius,
+				(outerRect.width() / 2.) - (_st->thickness / 2.) - 1.2);
+			const auto radius = std::min(
+				targetRadius * std::max(dotSpring, 0.),
+				maxSafeRadius);
+			if (radius > 0.1) {
+				p.drawEllipse(center, radius, radius);
+			}
+		}
+		p.restore();
+		return;
+	}
 
 	auto toggled = currentAnimationValue();
 	auto pen = _toggledOverride
@@ -597,6 +906,10 @@ Checkbox::Checkbox(
 		text
 	) | rpl::on_next([=](const TextWithEntities &value) {
 		setMarkedText(value);
+	}, lifetime());
+	Opex::ExpressiveUiConfigChanges(
+	) | rpl::on_next([=] {
+		update();
 	}, lifetime());
 }
 

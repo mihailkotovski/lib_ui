@@ -30,6 +30,10 @@ public:
 	float64 currentAnimationValue();
 	bool animating() const;
 
+	// OpexGram: raw [0, 1] timeline for staged M3 Expressive spring motion.
+	[[nodiscard]] float64 expressiveAnimationPhase() const;
+	[[nodiscard]] bool expressiveAnimating() const;
+
 	auto checkedChanges() const {
 		return _checks.events();
 	}
@@ -48,11 +52,15 @@ public:
 private:
 	virtual void checkedChangedHook(anim::type animated) {
 	}
+	virtual bool useExpressiveMotion() const {
+		return false;
+	}
 
 	int _duration = 0;
 	bool _checked = false;
 	Fn<void()> _updateCallback;
 	Ui::Animations::Simple _toggleAnimation;
+	Ui::Animations::Simple _expressiveAnimation;
 
 	rpl::event_stream<bool> _checks;
 
@@ -80,6 +88,7 @@ public:
 		rpl::lifetime &lifetime);
 
 private:
+	bool useExpressiveMotion() const override;
 	QSize rippleSize() const;
 
 	not_null<const style::Check*> _st;
@@ -105,6 +114,7 @@ public:
 		std::optional<QColor> untoggledOverride);
 
 private:
+	bool useExpressiveMotion() const override;
 	QSize rippleSize() const;
 
 	not_null<const style::Check*> _st;
@@ -130,6 +140,7 @@ public:
 	bool checkRippleStartPosition(QPoint position) const override;
 
 private:
+	bool useExpressiveMotion() const override;
 	QSize rippleSize() const;
 
 	not_null<const style::Radio*> _st;
