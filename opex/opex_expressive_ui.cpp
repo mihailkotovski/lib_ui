@@ -85,6 +85,40 @@ const anim::transition &ExpressiveEffectsFast() {
 	return kTransition;
 }
 
+float64 ExpressiveWormLead(float64 t) {
+	const auto x = std::clamp(t * 1.32, 0., 1.);
+	const auto inv = 1. - x;
+	return 1. - inv * inv * inv * inv;
+}
+
+float64 ExpressiveWormTrail(float64 t) {
+	const auto x = std::clamp((t - 0.13) / 0.87, 0., 1.);
+	if (x < 0.5) {
+		return 4. * x * x * x;
+	}
+	const auto k = -2. * x + 2.;
+	return 1. - (k * k * k) * 0.5;
+}
+
+std::pair<float64, float64> EvaluateExpressiveWormRange(
+		float64 fromLeft,
+		float64 fromRight,
+		float64 toLeft,
+		float64 toRight,
+		float64 progress) {
+	const auto t = std::clamp(progress, 0., 1.);
+	const auto movingRight = (toLeft + toRight) >= (fromLeft + fromRight);
+	const auto pLead = ExpressiveWormLead(t);
+	const auto pTrail = ExpressiveWormTrail(t);
+	const auto left = movingRight
+		? (fromLeft + (toLeft - fromLeft) * pTrail)
+		: (fromLeft + (toLeft - fromLeft) * pLead);
+	const auto right = movingRight
+		? (fromRight + (toRight - fromRight) * pLead)
+		: (fromRight + (toRight - fromRight) * pTrail);
+	return { left, std::max(left, right) };
+}
+
 QPainterPath ExpressiveRoundedRectPath(
 		const QRectF &rect,
 		float64 topLeft,

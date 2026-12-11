@@ -524,20 +524,34 @@ void RoundButton::paintEvent(QPaintEvent *e) {
 
 	const auto fillRect = myrtlrect(rounded);
 	auto morphPath = QPainterPath();
-	auto morphScale = 1.;
 	if (useMorph && !fillRect.isEmpty()) {
-		const auto halfH = fillRect.height() * 0.5;
-		const auto morphCorner = [&](float64 baseR) {
-			const auto targetR = (baseR >= halfH * 0.45)
-				? std::clamp(halfH * 0.42, 5., std::max(5., halfH - 3.))
-				: std::min(halfH, baseR + std::clamp(halfH * 0.35, 3.5, 7.));
-			return std::clamp(baseR + (targetR - baseR) * press, 2., halfH);
-		};
+		const auto minPad = std::min({
+			_st.padding.left(),
+			_st.padding.top(),
+			_st.padding.right(),
+			_st.padding.bottom(),
+		});
+		const auto effectivePress = (minPad >= 2)
+			? press
+			: std::max(press, 0.);
 		auto fillF = QRectF(fillRect);
 		if (_penOverride && _penOverride->style() != Qt::NoPen) {
 			const auto inset = _penOverride->widthF() * 0.5;
 			fillF.adjust(inset, inset, -inset, -inset);
 		}
+		const auto insetX = std::clamp(fillF.width() * 0.012, 0.7, 1.8)
+			* effectivePress;
+		const auto insetY = std::clamp(fillF.height() * 0.028, 0.5, 1.3)
+			* effectivePress;
+		fillF.adjust(insetX, insetY, -insetX, -insetY);
+
+		const auto halfH = fillF.height() * 0.5;
+		const auto morphCorner = [&](float64 baseR) {
+			const auto targetR = (baseR >= halfH * 0.45)
+				? std::clamp(halfH * 0.36, 5., std::max(5., halfH - 3.))
+				: std::min(halfH, baseR + std::clamp(halfH * 0.42, 4., 8.));
+			return std::clamp(baseR + (targetR - baseR) * press, 2., halfH);
+		};
 		if (_fullRadius) {
 			const auto r = morphCorner(halfH);
 			morphPath = Opex::ExpressiveRoundedRectPath(fillF, r, r, r, r);
@@ -554,19 +568,6 @@ void RoundButton::paintEvent(QPaintEvent *e) {
 			const auto r = morphCorner(baseR);
 			morphPath = Opex::ExpressiveRoundedRectPath(fillF, r, r, r, r);
 		}
-		const auto minPad = std::min({
-			_st.padding.left(),
-			_st.padding.top(),
-			_st.padding.right(),
-			_st.padding.bottom(),
-		});
-		const auto maxScale = (minPad >= 2) ? 1.008 : 1.0;
-		morphScale = std::clamp(1. - 0.032 * press, 0.955, maxScale);
-		p.save();
-		const auto center = QRectF(fillRect).center();
-		p.translate(center);
-		p.scale(morphScale, morphScale);
-		p.translate(-center);
 	}
 
 	const auto drawRect = [&](const RoundRect &rect) {
@@ -678,9 +679,6 @@ void RoundButton::paintEvent(QPaintEvent *e) {
 			? _st.iconOver
 			: _st.icon;
 		current.paint(p, QPoint(iconLeft, iconTop), width());
-	}
-	if (useMorph && !fillRect.isEmpty()) {
-		p.restore();
 	}
 }
 

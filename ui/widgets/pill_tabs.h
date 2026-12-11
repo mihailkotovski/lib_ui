@@ -49,9 +49,13 @@ private:
 	float64 _showProgress = 1.;
 	float64 _showOpacity = 1.;
 	Animations::Simple _animation;
-	Animations::Simple _slidePhase;
+	Animations::Simple _wormAnimation;
 	Animations::Simple _pressAnimation;
 	float64 _animatedPosition = 0.;
+	float64 _wormFromLeft = 0.;
+	float64 _wormFromRight = 0.;
+	float64 _wormToLeft = 0.;
+	float64 _wormToRight = 0.;
 	rpl::event_stream<int> _activeIndexChanges;
 
 	std::optional<Ui::BoxShadow> _shadow;

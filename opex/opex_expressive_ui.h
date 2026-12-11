@@ -7,6 +7,8 @@
 #include <QtGui/QPainterPath>
 #include <rpl/producer.h>
 
+#include <utility>
+
 namespace Opex {
 
 struct ExpressiveUiConfig {
@@ -36,6 +38,16 @@ void SetExpressiveUiConfig(const ExpressiveUiConfig &config);
 	float64 t,
 	float64 dampingRatio,
 	float64 angularFreq);
+
+// Zero-overshoot worm (leading/trailing edge) interpolation for tab indicators.
+[[nodiscard]] float64 ExpressiveWormLead(float64 t);
+[[nodiscard]] float64 ExpressiveWormTrail(float64 t);
+[[nodiscard]] std::pair<float64, float64> EvaluateExpressiveWormRange(
+	float64 fromLeft,
+	float64 fromRight,
+	float64 toLeft,
+	float64 toRight,
+	float64 progress);
 
 // Builds a vector rounded rectangle with independent corner radii.
 [[nodiscard]] QPainterPath ExpressiveRoundedRectPath(
