@@ -2,12 +2,16 @@
 
 #include "ui/effects/animation_value.h"
 
+#include <QtCore/QRect>
 #include <QtCore/QRectF>
 #include <QtGui/QColor>
 #include <QtGui/QPainterPath>
 #include <rpl/producer.h>
 
+#include <optional>
 #include <utility>
+
+class QObject;
 
 namespace Opex {
 
@@ -15,10 +19,27 @@ struct ExpressiveUiConfig {
 	bool sliders = true;
 	bool morphButtons = true;
 	bool checksAndRadios = true;
+	bool folderIndicator = true;
+	bool menuHighlight = true;
+	bool settingsGroups = true;
 
 	friend inline bool operator==(
 		const ExpressiveUiConfig &,
 		const ExpressiveUiConfig &) = default;
+};
+
+struct GroupedRowState {
+	bool roundTop = true;
+	bool roundBottom = true;
+
+	friend inline bool operator==(
+		const GroupedRowState &,
+		const GroupedRowState &) = default;
+};
+
+struct GroupedRowColors {
+	QColor background;
+	QColor backgroundOver;
 };
 
 [[nodiscard]] const ExpressiveUiConfig &GetExpressiveUiConfig();
@@ -32,12 +53,21 @@ void SetExpressiveUiConfig(const ExpressiveUiConfig &config);
 [[nodiscard]] const anim::transition &ExpressiveSpatialFast();
 [[nodiscard]] const anim::transition &ExpressiveSpatialBouncy();
 [[nodiscard]] const anim::transition &ExpressiveEffectsFast();
+[[nodiscard]] const anim::transition &ExpressiveFolderGlide();
+[[nodiscard]] const anim::transition &ExpressiveSwitchEase();
 
 // Evaluates a normalized damped spring at t in [0, 1].
 [[nodiscard]] float64 EvaluateExpressiveSpring(
 	float64 t,
 	float64 dampingRatio,
 	float64 angularFreq);
+
+[[nodiscard]] float64 EvaluateExpressiveCubicBezier(
+	float64 t,
+	float64 x1,
+	float64 y1,
+	float64 x2,
+	float64 y2);
 
 // Zero-overshoot worm (leading/trailing edge) interpolation for tab indicators.
 [[nodiscard]] float64 ExpressiveWormLead(float64 t);
@@ -59,5 +89,20 @@ void SetExpressiveUiConfig(const ExpressiveUiConfig &config);
 
 // Picks a high-contrast foreground color (white or dark ink) for a given fill.
 [[nodiscard]] QColor ExpressiveContrastFg(const QColor &background);
+
+void SetGroupedRowState(QObject *row, GroupedRowState state);
+void ClearGroupedRowState(QObject *row);
+[[nodiscard]] std::optional<GroupedRowState> LookupGroupedRowState(
+	const QObject *row);
+
+[[nodiscard]] GroupedRowColors ComputeGroupedRowColors(
+	const QColor &sectionBg,
+	const QColor &overBg,
+	const QColor &fg,
+	bool attention = false);
+[[nodiscard]] QRectF GroupedRowCardRect(const QRect &widgetRect);
+[[nodiscard]] QPainterPath GroupedRowCardPath(
+	const QRect &widgetRect,
+	const GroupedRowState &state);
 
 } // namespace Opex

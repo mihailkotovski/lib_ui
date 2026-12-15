@@ -6,7 +6,6 @@
 //
 #include "ui/widgets/menu/menu_action.h"
 
-#include "ui/effects/ripple_animation.h"
 #include "ui/painter.h"
 
 #include <QtGui/QtEvents>
@@ -96,12 +95,7 @@ void Action::paintEvent(QPaintEvent *e) {
 }
 
 void Action::paintBackground(QPainter &p, bool selected) {
-	if (selected && _st.itemBgOver->c.alpha() < 255) {
-		p.fillRect(0, 0, width(), _height, _st.itemBg);
-	}
-	p.fillRect(
-		QRect(0, 0, width(), _height),
-		selected ? _st.itemBgOver : _st.itemBg);
+	paintPopupBackground(p, _st, QRect(0, 0, width(), _height), selected);
 }
 
 void Action::paintText(Painter &p) {
@@ -118,7 +112,12 @@ void Action::paint(Painter &p) {
 	const auto selected = isSelected();
 	paintBackground(p, selected);
 	if (enabled) {
-		RippleButton::paintRipple(p, 0, 0);
+		const auto rippleOverride = popupRippleColorOverride(_st);
+		RippleButton::paintRipple(
+			p,
+			0,
+			0,
+			rippleOverride ? &*rippleOverride : nullptr);
 	}
 	if (const auto icon = (selected ? _iconOver : _icon)) {
 		icon->paint(p, _st.itemIconPosition, width());
@@ -154,7 +153,11 @@ void Action::paint(Painter &p) {
 void Action::processAction() {
 	accessibilityNameChanged();
 
-	setPointerCursor(isEnabled());
+	const auto enabled = isEnabled();
+	setPointerCursor(enabled);
+	if (!enabled && isSelected()) {
+		setSelected(false);
+	}
 	if (_action->text().isEmpty()) {
 		_shortcut = QString();
 		_text.clear();
@@ -212,7 +215,7 @@ QPoint Action::prepareRippleStartPosition() const {
 }
 
 QImage Action::prepareRippleMask() const {
-	return Ui::RippleAnimation::RectMask(size());
+	return ItemBase::prepareRippleMask();
 }
 
 int Action::contentHeight() const {

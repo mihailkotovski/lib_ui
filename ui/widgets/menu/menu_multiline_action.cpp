@@ -82,8 +82,13 @@ int MultilineAction::contentHeight() const {
 void MultilineAction::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto selected = isSelected();
-	p.fillRect(rect(), selected ? _st.itemBgOver : _st.itemBg);
-	RippleButton::paintRipple(p, 0, 0);
+	paintPopupBackground(p, _st, rect(), selected);
+	const auto rippleOverride = popupRippleColorOverride(_st);
+	RippleButton::paintRipple(
+		p,
+		0,
+		0,
+		rippleOverride ? &*rippleOverride : nullptr);
 	if (const auto icon = (selected ? _iconOver : _icon)) {
 		icon->paint(p, _st.itemIconPosition, width());
 	}

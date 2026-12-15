@@ -85,6 +85,11 @@ public:
 	}
 	void setShowSource(TriggeredSource source);
 	void setForceWidth(int forceWidth);
+	void setPopupMenu(bool popup);
+	[[nodiscard]] bool isPopupMenu() const {
+		return _isPopupMenu;
+	}
+	void updateItems();
 
 	[[nodiscard]] const std::vector<not_null<QAction*>> &actions() const;
 	[[nodiscard]] ItemBase *itemForAction(not_null<QAction*> action) const;
@@ -177,6 +182,7 @@ private:
 	int _visibleBottom = 0;
 	bool _lastSelectedByMouse = false;
 	bool _pressedOutside = false;
+	bool _isPopupMenu = false;
 
 	int _motions = 0;
 	QPoint _mousePopupPosition;

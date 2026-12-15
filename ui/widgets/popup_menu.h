@@ -219,10 +219,13 @@ private:
 		QWidget *parentActionWidget);
 	void showPrepared(TriggeredSource source);
 	void updateRoundingOverlay();
+	[[nodiscard]] int outerRadius() const;
+	void refreshRoundRect(int radius);
 
 	const style::PopupMenu &_st;
 
-	RoundRect _roundRect;
+	std::optional<RoundRect> _roundRect;
+	int _roundRectRadius = -1;
 	BoxShadow _boxShadow;
 	object_ptr<ScrollArea> _scroll;
 	not_null<Menu::Menu*> _menu;

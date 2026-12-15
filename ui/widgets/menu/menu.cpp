@@ -353,6 +353,21 @@ void Menu::setForceWidth(int forceWidth) {
 	resizeFromInner(_forceWidth, height());
 }
 
+void Menu::setPopupMenu(bool popup) {
+	if (_isPopupMenu == popup) {
+		return;
+	}
+	_isPopupMenu = popup;
+	updateItems();
+}
+
+void Menu::updateItems() {
+	for (const auto &widget : _actionWidgets) {
+		widget->update();
+	}
+	update();
+}
+
 void Menu::updateSelected(QPoint globalPosition) {
 	if (_mouseSelectionFrozen) {
 		return;

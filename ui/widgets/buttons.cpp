@@ -16,6 +16,7 @@
 #include "ui/rect.h"
 #include "ui/qt_object_factory.h"
 #include "ui/round_rect.h"
+#include "styles/palette.h"
 
 #include <QtGui/QtEvents>
 
@@ -1079,9 +1080,31 @@ void SettingsButton::paintEvent(QPaintEvent *e) {
 	Painter p(this);
 
 	const auto paintOver = (isOver() || isDown()) && !isDisabled();
-	paintBg(p, e->rect(), paintOver);
-
-	paintRipple(p, 0, 0);
+	if (const auto group = Opex::LookupGroupedRowState(this)) {
+		p.fillRect(e->rect(), _st.textBg);
+		const auto path = Opex::GroupedRowCardPath(rect(), *group);
+		if (!path.isEmpty()) {
+			const auto attention = (_st.textFg->c == st::attentionButtonFg->c);
+			const auto colors = Opex::ComputeGroupedRowColors(
+				_st.textBg->c,
+				_st.textBgOver->c,
+				_st.textFg->c,
+				attention);
+			{
+				auto hq = PainterHighQualityEnabler(p);
+				p.setPen(Qt::NoPen);
+				p.setBrush(paintOver ? colors.backgroundOver : colors.background);
+				p.drawPath(path);
+			}
+			p.save();
+			p.setClipPath(path, Qt::IntersectClip);
+			paintRipple(p, 0, 0);
+			p.restore();
+		}
+	} else {
+		paintBg(p, e->rect(), paintOver);
+		paintRipple(p, 0, 0);
+	}
 
 	const auto outerw = width();
 	paintText(p, paintOver, outerw);

@@ -30,10 +30,15 @@
 #include <qpa/qplatformwindow.h>
 #include <qpa/qplatformwindow_p.h>
 
+// OpexGram includes
+#include "opex/opex_expressive_ui.h"
+
+
 namespace Ui {
 namespace {
 
 constexpr auto kSubmenuAimDelay = crl::time(300);
+constexpr auto kExpressiveOuterRadius = 14;
 
 [[nodiscard]] bool PointInTriangle(
 		QPoint point,
@@ -67,7 +72,6 @@ struct PopupMenu::SubmenuAim {
 PopupMenu::PopupMenu(QWidget *parent, const style::PopupMenu &st)
 : RpWidget(parent)
 , _st(st)
-, _roundRect(_st.radius, _st.menu.itemBg)
 , _boxShadow(_st.shadow)
 , _scroll(this, st::defaultMultiSelect.scroll)
 , _menu(_scroll->setOwnedWidget(
@@ -81,7 +85,6 @@ PopupMenu::PopupMenu(QWidget *parent, const style::PopupMenu &st)
 PopupMenu::PopupMenu(QWidget *parent, QMenu *menu, const style::PopupMenu &st)
 : RpWidget(parent)
 , _st(st)
-, _roundRect(_st.radius, _st.menu.itemBg)
 , _boxShadow(_st.shadow)
 , _scroll(this, st::defaultMultiSelect.scroll)
 , _menu(_scroll->setOwnedWidget(
@@ -107,6 +110,18 @@ void PopupMenu::init() {
 	Integration::Instance().forcePopupMenuHideRequests(
 	) | rpl::on_next([=] {
 		hideMenu(true);
+	}, lifetime());
+
+	Opex::ExpressiveUiConfigChanges(
+	) | rpl::on_next([=] {
+		if (_roundingOverlay) {
+			_roundingOverlay->update();
+		}
+		_menu->updateItems();
+		if (_stashedContent) {
+			_stashedContent->menu->updateItems();
+		}
+		update();
 	}, lifetime());
 
 	_touchBeginCounter = Integration::Instance().touchCounterNow();
@@ -221,17 +236,43 @@ void PopupMenu::updateRoundingOverlay() {
 		if (_inner.isEmpty()) {
 			return;
 		}
+		const auto radius = outerRadius();
 		auto p = QPainter(_roundingOverlay.data());
 		auto hq = PainterHighQualityEnabler(p);
-		p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
-		_roundRect.paint(p, _inner, RectPart::AllCorners);
+		if (radius > 0) {
+			refreshRoundRect(radius);
+			p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+			_roundRect->paint(p, _inner, RectPart::AllCorners);
+		}
 		if (!_grabbingForPanelAnimation) {
 			p.setCompositionMode(QPainter::CompositionMode_SourceOver);
-			_boxShadow.paint(p, _inner, _st.radius);
+			_boxShadow.paint(p, _inner, radius);
 		}
 	}, _roundingOverlay->lifetime());
 
 	_roundingOverlay->setAttribute(Qt::WA_TransparentForMouseEvents);
+}
+
+int PopupMenu::outerRadius() const {
+	if (!Opex::GetExpressiveUiConfig().menuHighlight || _st.radius <= 0) {
+		return _st.radius;
+	}
+	auto radius = std::max(
+		_st.radius,
+		style::ConvertScale(kExpressiveOuterRadius));
+	if (!_inner.isEmpty()) {
+		const auto maxRadius = std::min(_inner.width(), _inner.height()) / 2;
+		radius = std::min(radius, maxRadius);
+	}
+	return radius;
+}
+
+void PopupMenu::refreshRoundRect(int radius) {
+	if (_roundRect && _roundRectRadius == radius) {
+		return;
+	}
+	_roundRectRadius = radius;
+	_roundRect.emplace(radius, _st.menu.itemBg);
 }
 
 void PopupMenu::handleMenuResize() {
@@ -838,10 +879,16 @@ void PopupMenu::startShowAnimation() {
 		_a_opacity = base::take(opacityAnimation);
 
 		const auto pixelRatio = style::DevicePixelRatio();
+		const auto radius = outerRadius();
 		_showAnimation = std::make_unique<PanelAnimation>(_st.animation, _origin);
-		_showAnimation->setFinalImage(std::move(cache), QRect(_inner.topLeft() * pixelRatio, _inner.size() * pixelRatio), _st.radius);
+		_showAnimation->setFinalImage(
+			std::move(cache),
+			QRect(_inner.topLeft() * pixelRatio, _inner.size() * pixelRatio),
+			radius);
 		if (_useTransparency) {
-			_showAnimation->setCornerMasks(Images::CornersMask(_st.radius));
+			if (radius > 0) {
+				_showAnimation->setCornerMasks(Images::CornersMask(radius));
+			}
 		} else {
 			_showAnimation->setSkipShadow(true);
 		}
@@ -1187,6 +1234,8 @@ void PopupMenu::finishSwitchAnimation() {
 }
 
 void PopupMenu::setupMenuWidget() {
+	_menu->setPopupMenu(true);
+
 	const auto paddingWrap = static_cast<PaddingWrap<Menu::Menu>*>(
 		_menu->parentWidget());
 

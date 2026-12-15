@@ -8,16 +8,117 @@
 
 #include "ui/effects/ripple_animation.h"
 #include "ui/painter.h"
+#include "ui/style/style_core_scale.h"
 #include "styles/style_widgets.h"
 
 #include <QtGui/QtEvents>
 #include <QAccessible>
+
+#include <algorithm>
+#include <cmath>
 
 namespace Ui {
 namespace {
 
 constexpr auto kMaxLabelLines = 3;
 constexpr auto kPremiumLockedOpacity = 0.6;
+constexpr auto kActiveIndicatorWidth = 49;
+constexpr auto kActiveIndicatorHeight = 32;
+constexpr auto kActiveIndicatorMinMarginX = 5;
+
+[[nodiscard]] float64 PerceptualLuminance(const QColor &c) {
+	return (0.299 * c.redF()) + (0.587 * c.greenF()) + (0.114 * c.blueF());
+}
+
+[[nodiscard]] float64 SrgbLinear(float64 channel) {
+	return (channel <= 0.03928)
+		? (channel / 12.92)
+		: std::pow((channel + 0.055) / 1.055, 2.4);
+}
+
+[[nodiscard]] float64 RelativeLuminance(const QColor &c) {
+	return 0.2126 * SrgbLinear(c.redF())
+		+ 0.7152 * SrgbLinear(c.greenF())
+		+ 0.0722 * SrgbLinear(c.blueF());
+}
+
+[[nodiscard]] float64 ContrastRatio(const QColor &a, const QColor &b) {
+	auto l1 = RelativeLuminance(a);
+	auto l2 = RelativeLuminance(b);
+	if (l1 < l2) {
+		std::swap(l1, l2);
+	}
+	return (l1 + 0.05) / (l2 + 0.05);
+}
+
+[[nodiscard]] QColor BlendOpaque(
+		const QColor &base,
+		const QColor &target,
+		float64 amount) {
+	const auto t = std::clamp(amount, 0., 1.);
+	const auto inv = 1. - t;
+	return QColor(
+		std::clamp(int(std::lround(base.red() * inv + target.red() * t)), 0, 255),
+		std::clamp(int(std::lround(base.green() * inv + target.green() * t)), 0, 255),
+		std::clamp(int(std::lround(base.blue() * inv + target.blue() * t)), 0, 255));
+}
+
+[[nodiscard]] QColor FlattenOver(const QColor &base, const QColor &overlay) {
+	return (overlay.alpha() < 255)
+		? BlendOpaque(base, overlay, overlay.alphaF())
+		: overlay;
+}
+
+[[nodiscard]] int ColorChannelDistance(const QColor &a, const QColor &b) {
+	return std::abs(a.red() - b.red())
+		+ std::abs(a.green() - b.green())
+		+ std::abs(a.blue() - b.blue());
+}
+
+[[nodiscard]] QColor ActiveIndicatorColor(const style::SideBarButton &st) {
+	auto bg = st.textBg->c;
+	bg.setAlpha(255);
+	const auto bgActive = FlattenOver(bg, st.textBgActive->c);
+	const auto fgActive = FlattenOver(bg, st.textFgActive->c);
+	const auto isLight = (PerceptualLuminance(bg) > 0.5);
+	auto pill = BlendOpaque(bg, fgActive, isLight ? 0.15 : 0.21);
+
+	if (ContrastRatio(fgActive, pill) < 3.0
+		&& ContrastRatio(fgActive, bg) > ContrastRatio(fgActive, pill)) {
+		const auto softer = BlendOpaque(bg, fgActive, 0.12);
+		if (ColorChannelDistance(softer, bg) >= 28
+			&& ContrastRatio(fgActive, softer) > ContrastRatio(fgActive, pill)) {
+			pill = softer;
+		}
+		if (ContrastRatio(fgActive, pill) < 3.0
+			&& ColorChannelDistance(bgActive, bg) >= 24
+			&& ContrastRatio(fgActive, bgActive) > ContrastRatio(fgActive, pill)) {
+			pill = BlendOpaque(bgActive, fgActive, 0.08);
+			if (ColorChannelDistance(pill, bg) < 24) {
+				pill = bgActive;
+			}
+		}
+	}
+
+	if (ColorChannelDistance(pill, bg) < 30) {
+		if (ColorChannelDistance(bgActive, bg) >= 30) {
+			pill = bgActive;
+		} else {
+			const auto contrast = isLight
+				? QColor(0x14, 0x1a, 0x22)
+				: QColor(0xf2, 0xf6, 0xfc);
+			pill = BlendOpaque(bg, contrast, isLight ? 0.12 : 0.16);
+		}
+	}
+	return pill;
+}
+
+[[nodiscard]] QColor HoverIndicatorColor(const style::SideBarButton &st) {
+	auto bg = st.textBg->c;
+	bg.setAlpha(255);
+	const auto isLight = (PerceptualLuminance(bg) > 0.5);
+	return isLight ? QColor(0, 0, 0, 12) : QColor(255, 255, 255, 14);
+}
 
 } // namespace
 
@@ -150,6 +251,79 @@ void SideBarButton::setShowText(bool shown) {
 	update();
 }
 
+void SideBarButton::setExternalActiveIndicator(bool enabled) {
+	if (_externalActiveIndicator == enabled) {
+		return;
+	}
+	_externalActiveIndicator = enabled;
+	if (!enabled) {
+		_externalIndicatorRect.reset();
+	}
+	update();
+}
+
+void SideBarButton::setExternalIndicatorRect(std::optional<QRectF> rect) {
+	if (rect && rect->isEmpty()) {
+		rect.reset();
+	}
+	if (_externalIndicatorRect == rect) {
+		return;
+	}
+	const auto dirtyFor = [&](const std::optional<QRectF> &area) {
+		if (!area) {
+			return QRect();
+		}
+		return area->toAlignedRect().adjusted(-2, -2, 2, 2).intersected(
+			this->rect());
+	};
+	const auto oldDirty = dirtyFor(_externalIndicatorRect);
+	_externalIndicatorRect = rect;
+	const auto newDirty = dirtyFor(_externalIndicatorRect);
+	const auto dirty = oldDirty.united(newDirty);
+	if (_externalActiveIndicator && !dirty.isEmpty()) {
+		update(dirty);
+	}
+}
+
+QRectF SideBarButton::activeIndicatorRect() const {
+	if (!_showIcon || width() <= 0 || height() <= 0) {
+		return QRectF();
+	}
+	const auto minMarginX = style::ConvertScale(kActiveIndicatorMinMarginX);
+	const auto maxWidth = std::max(0, width() - 2 * minMarginX);
+	const auto pillWidth = float64(std::min(
+		style::ConvertScale(kActiveIndicatorWidth),
+		maxWidth));
+	if (pillWidth <= 0.) {
+		return QRectF();
+	}
+	auto pillHeight = float64(style::ConvertScale(kActiveIndicatorHeight));
+	const auto &icon = computeIcon();
+	const auto centerY = icon.empty()
+		? (height() / 2.)
+		: (iconTop() + icon.height() / 2.);
+	auto top = centerY - pillHeight / 2.;
+	if (_showText) {
+		const auto maxBottom = float64(_st.textTop);
+		if (maxBottom <= 0.) {
+			return QRectF();
+		}
+		if (pillHeight > maxBottom) {
+			pillHeight = maxBottom;
+		}
+		if (top + pillHeight > maxBottom) {
+			top = maxBottom - pillHeight;
+		}
+	}
+	pillHeight = std::min(pillHeight, float64(height()));
+	if (pillHeight <= 0.) {
+		return QRectF();
+	}
+	top = std::clamp(top, 0., std::max(0., height() - pillHeight));
+	const auto left = (width() - pillWidth) / 2.;
+	return QRectF(left, top, pillWidth, pillHeight);
+}
+
 int SideBarButton::resizeGetHeight(int newWidth) {
 	auto result = _st.minHeight;
 	if (!_showText) {
@@ -166,10 +340,34 @@ void SideBarButton::paintEvent(QPaintEvent *e) {
 	auto p = Painter(this);
 	const auto clip = e->rect();
 
-	const auto &bg = _active ? _st.textBgActive : _st.textBg;
+	const auto useExternalIndicator = _externalActiveIndicator && _showIcon;
+	const auto &bg = (_active && !useExternalIndicator)
+		? _st.textBgActive
+		: _st.textBg;
 	p.fillRect(clip, bg);
 
 	RippleButton::paintRipple(p, 0, 0);
+
+	if (useExternalIndicator) {
+		const auto clipF = QRectF(clip).adjusted(-1., -1., 1., 1.);
+		const auto paintPill = [&](const QRectF &rect, const QColor &color) {
+			if (rect.isEmpty() || !rect.intersects(clipF)) {
+				return;
+			}
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(color);
+			const auto radius = rect.height() / 2.;
+			p.drawRoundedRect(rect, radius, radius);
+			p.setBrush(Qt::NoBrush);
+		};
+		if (!_active && isOver() && !forceRippled()) {
+			paintPill(activeIndicatorRect(), HoverIndicatorColor(_st));
+		}
+		if (_externalIndicatorRect) {
+			paintPill(*_externalIndicatorRect, ActiveIndicatorColor(_st));
+		}
+	}
 
 	if (_lock.locked) {
 		p.setOpacity(kPremiumLockedOpacity);

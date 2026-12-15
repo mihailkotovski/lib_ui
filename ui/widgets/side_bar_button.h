@@ -9,6 +9,10 @@
 #include "ui/widgets/buttons.h"
 #include "ui/text/text.h"
 
+#include <QtCore/QRectF>
+
+#include <optional>
+
 namespace style {
 struct SideBarButton;
 } // namespace style
@@ -36,6 +40,9 @@ public:
 	void setLocked(bool locked);
 	void setShowIcon(bool shown);
 	void setShowText(bool shown);
+	void setExternalActiveIndicator(bool enabled);
+	void setExternalIndicatorRect(std::optional<QRectF> rect);
+	[[nodiscard]] QRectF activeIndicatorRect() const;
 
 	int resizeGetHeight(int newWidth) override;
 
@@ -69,6 +76,8 @@ private:
 	bool _badgeMuted = false;
 	bool _showIcon = true;
 	bool _showText = true;
+	bool _externalActiveIndicator = false;
+	std::optional<QRectF> _externalIndicatorRect;
 
 	Fn<bool()> _paused;
 	Text::MarkedContext _context;

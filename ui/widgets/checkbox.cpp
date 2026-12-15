@@ -28,6 +28,57 @@ namespace Ui {
 namespace {
 
 constexpr auto kExpressiveCheckDurationMs = 280;
+constexpr auto kMaterialToggleDurationMs = 240;
+constexpr auto kMaterialToggleMinDurationMs = 90;
+constexpr auto kMaterialTogglePeakWidthRatio = 0.75;
+
+[[nodiscard]] QRectF ComputeMaterialToggleThumbRect(
+		float64 left,
+		float64 top,
+		int diameter,
+		int fullWidth,
+		int shift,
+		int border,
+		int animPadding,
+		float64 toggled) {
+	const auto progress = std::clamp(toggled, 0., 1.);
+	const auto ayuToggleAnim = anim::interpolateToF(animPadding, 0, progress);
+	const auto baseSize = float64(diameter) - ayuToggleAnim;
+	const auto toggleLeft = left
+		+ anim::interpolateToF(0, fullWidth - diameter, progress);
+	const auto baseTop = top + ayuToggleAnim / 2.;
+	const auto baseLeft = toggleLeft + ayuToggleAnim / 2.;
+
+	if (progress <= 0. || progress >= 1.) {
+		return QRectF(baseLeft, baseTop, baseSize, baseSize);
+	}
+
+	const auto boundLeft = left + std::max(0., animPadding / 2.);
+	const auto boundRight = left + float64(fullWidth);
+	const auto maxWidth = boundRight - boundLeft;
+	if (maxWidth <= baseSize) {
+		return QRectF(baseLeft, baseTop, baseSize, baseSize);
+	}
+
+	const auto trackWidth = float64(fullWidth - 2 * shift);
+	const auto targetVisualWidth = trackWidth * kMaterialTogglePeakWidthRatio;
+	const auto peakWidth = (shift < 0)
+		? (targetVisualWidth + float64(border))
+		: std::max(baseSize, targetVisualWidth - float64(border));
+	const auto clampedPeakWidth = std::clamp(peakWidth, baseSize, maxWidth);
+	const auto stretch = std::sin(M_PI * progress);
+	const auto pillWidth = baseSize + (clampedPeakWidth - baseSize) * stretch;
+
+	const auto centerX = baseLeft + baseSize / 2.;
+	auto pillLeft = centerX - pillWidth / 2.;
+	if (pillLeft < boundLeft) {
+		pillLeft = boundLeft;
+	} else if (pillLeft + pillWidth > boundRight) {
+		pillLeft = boundRight - pillWidth;
+	}
+
+	return QRectF(pillLeft, baseTop, pillWidth, baseSize);
+}
 
 [[nodiscard]] float64 EaseOutCubic01(float64 t) {
 	const auto u = std::clamp(t, 0., 1.);
@@ -137,36 +188,74 @@ AbstractCheckView::AbstractCheckView(int duration, bool checked, Fn<void()> upda
 }
 
 void AbstractCheckView::setChecked(bool checked, anim::type animated) {
-	const auto changed = (_checked != checked);
+	const auto wasChecked = _checked;
+	const auto changed = (wasChecked != checked);
 	_checked = checked;
-	if (animated == anim::type::instant) {
+	const auto materialToggle = AyuUiSettings::isMaterialSwitches()
+		&& (dynamic_cast<const ToggleView*>(this) != nullptr);
+	if (animated == anim::type::instant
+		|| (materialToggle && anim::Disabled())) {
 		finishAnimating();
 		if (_updateCallback) {
 			_updateCallback();
 		}
 	} else if (changed) {
-		const auto expressive = useExpressiveMotion();
-		const auto duration = expressive
-			? std::max(_duration, kExpressiveCheckDurationMs)
-			: (AyuUiSettings::isMaterialSwitches() ? _duration : st::defaultToggleDuration);
-		const auto &curve = expressive
-			? Opex::ExpressiveEffectsFast()
-			: (AyuUiSettings::isMaterialSwitches() ? anim::easeOutCubic : anim::linear);
-		_toggleAnimation.start(
-			[=] { if (_updateCallback) _updateCallback(); },
-			_checked ? 0. : 1.,
-			_checked ? 1. : 0.,
-			duration,
-			curve);
-		if (expressive) {
-			_expressiveAnimation.start(
-				[=] { if (_updateCallback) _updateCallback(); },
+		if (materialToggle) {
+			const auto current = std::clamp(
+				_toggleAnimation.value(wasChecked ? 1. : 0.),
 				0.,
-				1.,
-				duration,
-				anim::linear);
+				1.);
+			const auto target = _checked ? 1. : 0.;
+			const auto distance = std::abs(target - current);
+			const auto baseDuration = (_duration > 0)
+				? std::max(_duration, kMaterialToggleDurationMs)
+				: 0;
+			if (baseDuration <= 0 || distance <= 0.001) {
+				finishAnimating();
+				if (_updateCallback) {
+					_updateCallback();
+				}
+			} else {
+				const auto duration = std::clamp(
+					int(base::SafeRound(baseDuration * distance)),
+					std::min(kMaterialToggleMinDurationMs, baseDuration),
+					baseDuration);
+				_toggleAnimation.start(
+					[=] { if (_updateCallback) _updateCallback(); },
+					current,
+					target,
+					duration,
+					Opex::ExpressiveSwitchEase());
+				_expressiveAnimation.stop();
+			}
 		} else {
-			_expressiveAnimation.stop();
+			const auto expressive = useExpressiveMotion();
+			const auto duration = expressive
+				? std::max(_duration, kExpressiveCheckDurationMs)
+				: (AyuUiSettings::isMaterialSwitches()
+					? _duration
+					: st::defaultToggleDuration);
+			const auto &curve = expressive
+				? Opex::ExpressiveEffectsFast()
+				: (AyuUiSettings::isMaterialSwitches()
+					? anim::easeOutCubic
+					: anim::linear);
+			_toggleAnimation.start(
+				[=] { if (_updateCallback) _updateCallback(); },
+				_checked ? 0. : 1.,
+				_checked ? 1. : 0.,
+				duration,
+				curve);
+			if (expressive) {
+				_expressiveAnimation.start(
+					[=] { if (_updateCallback) _updateCallback(); },
+					0.,
+					1.,
+					duration,
+					anim::linear);
+			} else {
+				_expressiveAnimation.stop();
+			}
 		}
 	}
 	checkedChangedHook(animated);
@@ -229,20 +318,22 @@ void ToggleView::paint(QPainter &p, int left, int top, int outerWidth) {
 	top += _st->border;
 
 	PainterHighQualityEnabler hq(p);
-	auto toggled = currentAnimationValue();
-	auto fullWidth = SwitchDiameter(_st) + _st->width;
-	auto innerDiameter = SwitchDiameter(_st) - 2 * SwitchShift(_st);
-	auto innerRadius = float64(innerDiameter) / 2.;
-	auto toggleLeft = left + anim::interpolate(0, fullWidth - SwitchDiameter(_st), toggled);
-	auto bgRect = style::rtlrect(left + SwitchShift(_st), top + SwitchShift(_st), fullWidth - 2 * SwitchShift(_st), innerDiameter, outerWidth);
-	auto fgRect = style::rtlrect(toggleLeft, top, SwitchDiameter(_st), SwitchDiameter(_st), outerWidth);
-	auto fgBrush = anim::brush(_st->untoggledFg, _st->toggledFg, toggled);
-
-	auto fgRectF = QRectF(fgRect);
-	if (AyuUiSettings::isMaterialSwitches()) {
-		const auto ayuToggleAnim = anim::interpolateToF(_st->animPadding, 0, toggled);
-		fgRectF.setRect(fgRectF.x() + ayuToggleAnim / 2., fgRectF.y() + ayuToggleAnim / 2., fgRectF.width() - ayuToggleAnim, fgRectF.height() - ayuToggleAnim);
-	}
+	const auto material = AyuUiSettings::isMaterialSwitches();
+	const auto toggled = (material && anim::Disabled())
+		? (checked() ? 1. : 0.)
+		: currentAnimationValue();
+	const auto diameter = SwitchDiameter(_st);
+	const auto shift = SwitchShift(_st);
+	const auto fullWidth = diameter + _st->width;
+	const auto innerDiameter = diameter - 2 * shift;
+	const auto innerRadius = float64(innerDiameter) / 2.;
+	const auto bgRect = style::rtlrect(
+		left + shift,
+		top + shift,
+		fullWidth - 2 * shift,
+		innerDiameter,
+		outerWidth);
+	const auto fgBrush = anim::brush(_st->untoggledFg, _st->toggledFg, toggled);
 
 	p.setPen(Qt::NoPen);
 	p.setBrush(fgBrush);
@@ -252,13 +343,65 @@ void ToggleView::paint(QPainter &p, int left, int top, int outerWidth) {
 	pen.setWidth(_st->border);
 	p.setPen(pen);
 	p.setBrush(anim::brush(_st->untoggledBg, _st->toggledBg, toggled));
-	p.drawEllipse(fgRectF);
+
+	if (material) {
+		const auto logicalThumb = ComputeMaterialToggleThumbRect(
+			left,
+			top,
+			diameter,
+			fullWidth,
+			shift,
+			_st->border,
+			_st->animPadding,
+			toggled);
+		const auto thumbRect = style::rtlrect(logicalThumb, outerWidth);
+		if (thumbRect.width() > thumbRect.height() + 0.01) {
+			const auto thumbRadius = thumbRect.height() / 2.;
+			p.drawRoundedRect(thumbRect, thumbRadius, thumbRadius);
+		} else {
+			p.drawEllipse(thumbRect);
+		}
+
+		if (_locked || _st->xsize > 0) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(fgBrush);
+			if (_locked) {
+				const auto color = anim::color(
+					_st->untoggledFg,
+					_st->toggledFg,
+					toggled);
+				const auto lockLeft = int(base::SafeRound(
+					logicalThumb.center().x() - _st->lockIcon.width() / 2.));
+				const auto lockTop = int(base::SafeRound(
+					logicalThumb.center().y() - _st->lockIcon.height() / 2.));
+				_st->lockIcon.paint(p, lockLeft, lockTop, outerWidth, color);
+			} else {
+				const auto markLeft = int(base::SafeRound(
+					logicalThumb.center().x() - diameter / 2.));
+				paintXV(p, markLeft, top, outerWidth, toggled, fgBrush);
+			}
+		}
+		return;
+	}
+
+	const auto toggleLeft = left
+		+ anim::interpolate(0, fullWidth - diameter, toggled);
+	const auto fgRect = style::rtlrect(
+		toggleLeft,
+		top,
+		diameter,
+		diameter,
+		outerWidth);
+	p.drawEllipse(QRectF(fgRect));
 
 	if (_locked || _st->xsize > 0) {
 		p.setPen(Qt::NoPen);
 		p.setBrush(fgBrush);
 		if (_locked) {
-			const auto color = anim::color(_st->untoggledFg, _st->toggledFg, toggled);
+			const auto color = anim::color(
+				_st->untoggledFg,
+				_st->toggledFg,
+				toggled);
 			_st->lockIcon.paint(p, toggleLeft, top, outerWidth, color);
 		} else {
 			paintXV(p, toggleLeft, top, outerWidth, toggled, fgBrush);
@@ -343,6 +486,9 @@ void ToggleView::paintXV(QPainter &p, int left, int top, int outerWidth, float64
 			{ vLeft + vSize - 2 * stroke, vTop + xSize - stroke },
 			{ vLeft + vSize - 2 * stroke, vTop + xSize - stroke },
 		};
+		for (auto &point : pathV) {
+			point = style::rtlpoint(point, outerWidth);
+		}
 
 		p.fillPath(anim::path(pathV), brush);
 	}

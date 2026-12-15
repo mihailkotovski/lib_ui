@@ -63,6 +63,18 @@ protected:
 	void enableMouseSelecting();
 	void enableMouseSelecting(not_null<RpWidget*> widget);
 
+	[[nodiscard]] bool isExpressivePopup() const;
+	[[nodiscard]] float64 selectionHighlightOpacity() const;
+	void paintPopupBackground(
+		QPainter &p,
+		const style::Menu &st,
+		const QRect &bounds,
+		bool selected) const;
+	[[nodiscard]] std::optional<QColor> popupRippleColorOverride(
+		const style::Menu &st) const;
+
+	QImage prepareRippleMask() const override;
+
 	virtual int contentHeight() const = 0;
 
 	void keyPressEvent(QKeyEvent *e) override;
@@ -87,6 +99,9 @@ private:
 	base::qt_connection _connection;
 
 	Menu *_menu = nullptr;
+
+	Ui::Animations::Simple _selectionAnimation;
+	int _selectionChangeDepth = 0;
 
 };
 

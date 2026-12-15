@@ -1,12 +1,47 @@
 #include "opex/opex_expressive_ui.h"
 
+#include "ui/style/style_core_scale.h"
+
+#include <QtCore/QObject>
+#include <QtCore/QVariant>
 #include <rpl/event_stream.h>
 
 #include <algorithm>
 #include <cmath>
 
+Q_DECLARE_METATYPE(Opex::GroupedRowState)
+
 namespace Opex {
 namespace {
+
+constexpr auto kGroupedRowInsetX = 10;
+constexpr auto kGroupedRowInsetY = 1;
+constexpr auto kGroupedRowOuterRadius = 16;
+constexpr auto kGroupedRowInnerRadius = 4;
+
+constexpr auto kGroupedRowProperty = "opex_grouped_row";
+
+[[nodiscard]] float64 PerceptualLuminance(const QColor &c) {
+	return (0.299 * c.redF()) + (0.587 * c.greenF()) + (0.114 * c.blueF());
+}
+
+[[nodiscard]] QColor BlendOpaque(
+		const QColor &base,
+		const QColor &target,
+		float64 amount) {
+	const auto t = std::clamp(amount, 0., 1.);
+	const auto inv = 1. - t;
+	return QColor(
+		std::clamp(int(std::lround(base.red() * inv + target.red() * t)), 0, 255),
+		std::clamp(int(std::lround(base.green() * inv + target.green() * t)), 0, 255),
+		std::clamp(int(std::lround(base.blue() * inv + target.blue() * t)), 0, 255));
+}
+
+[[nodiscard]] int ColorChannelDistance(const QColor &a, const QColor &b) {
+	return std::abs(a.red() - b.red())
+		+ std::abs(a.green() - b.green())
+		+ std::abs(a.blue() - b.blue());
+}
 
 ExpressiveUiConfig &MutableConfig() {
 	static auto instance = ExpressiveUiConfig();
@@ -81,6 +116,59 @@ const anim::transition &ExpressiveEffectsFast() {
 		const auto t = std::clamp(dt, 0., 1.);
 		const auto inv = 1. - t;
 		return delta * (1. - inv * inv * inv * inv);
+	};
+	return kTransition;
+}
+
+float64 EvaluateExpressiveCubicBezier(
+		float64 t,
+		float64 x1,
+		float64 y1,
+		float64 x2,
+		float64 y2) {
+	if (t <= 0.) {
+		return 0.;
+	}
+	if (t >= 1.) {
+		return 1.;
+	}
+	const auto cx = 3. * x1;
+	const auto bx = 3. * (x2 - x1) - cx;
+	const auto ax = 1. - cx - bx;
+	const auto cy = 3. * y1;
+	const auto by = 3. * (y2 - y1) - cy;
+	const auto ay = 1. - cy - by;
+	const auto sampleX = [&](float64 u) {
+		return ((ax * u + bx) * u + cx) * u;
+	};
+	const auto sampleDX = [&](float64 u) {
+		return (3. * ax * u + 2. * bx) * u + cx;
+	};
+	auto u = t;
+	for (auto i = 0; i < 6; ++i) {
+		const auto err = sampleX(u) - t;
+		if (std::abs(err) < 1e-6) {
+			break;
+		}
+		const auto dx = sampleDX(u);
+		if (std::abs(dx) < 1e-6) {
+			break;
+		}
+		u = std::clamp(u - err / dx, 0., 1.);
+	}
+	return ((ay * u + by) * u + cy) * u;
+}
+
+const anim::transition &ExpressiveFolderGlide() {
+	static const anim::transition kTransition = [](float64 delta, float64 dt) {
+		return delta * EvaluateExpressiveCubicBezier(dt, 0.22, 0.78, 0.20, 1.0);
+	};
+	return kTransition;
+}
+
+const anim::transition &ExpressiveSwitchEase() {
+	static const anim::transition kTransition = [](float64 delta, float64 dt) {
+		return delta * EvaluateExpressiveCubicBezier(dt, 0.25, 0.55, 0.30, 1.0);
 	};
 	return kTransition;
 }
@@ -188,12 +276,84 @@ QPainterPath ExpressiveRoundedRectPath(
 }
 
 QColor ExpressiveContrastFg(const QColor &background) {
-	const auto luminance = (0.299 * background.redF())
-		+ (0.587 * background.greenF())
-		+ (0.114 * background.blueF());
+	const auto luminance = PerceptualLuminance(background);
 	return (luminance > 0.62)
 		? QColor(0x18, 0x18, 0x18)
 		: QColor(0xff, 0xff, 0xff);
+}
+
+void SetGroupedRowState(QObject *row, GroupedRowState state) {
+	if (row) {
+		row->setProperty(kGroupedRowProperty, QVariant::fromValue(state));
+	}
+}
+
+void ClearGroupedRowState(QObject *row) {
+	if (row) {
+		row->setProperty(kGroupedRowProperty, QVariant());
+	}
+}
+
+std::optional<GroupedRowState> LookupGroupedRowState(const QObject *row) {
+	if (!row || !GetExpressiveUiConfig().settingsGroups) {
+		return std::nullopt;
+	}
+	const auto value = row->property(kGroupedRowProperty);
+	return value.isValid()
+		? std::make_optional(value.value<GroupedRowState>())
+		: std::nullopt;
+}
+
+GroupedRowColors ComputeGroupedRowColors(
+		const QColor &sectionBg,
+		const QColor &overBg,
+		const QColor &fg,
+		bool attention) {
+	const auto overOpaque = (overBg.alpha() < 255)
+		? BlendOpaque(sectionBg, overBg, overBg.alphaF())
+		: overBg;
+	const auto isLight = (PerceptualLuminance(sectionBg) > 0.5);
+	const auto contrastTarget = isLight
+		? QColor(0x14, 0x1a, 0x22)
+		: QColor(0xf2, 0xf6, 0xfc);
+
+	auto rowBg = BlendOpaque(sectionBg, overOpaque, isLight ? 0.72 : 0.62);
+	if (ColorChannelDistance(rowBg, sectionBg) < 18) {
+		rowBg = BlendOpaque(sectionBg, contrastTarget, isLight ? 0.045 : 0.065);
+	}
+
+	auto rowBgOver = isLight
+		? BlendOpaque(overOpaque, contrastTarget, 0.04)
+		: BlendOpaque(overOpaque, contrastTarget, 0.035);
+	if (ColorChannelDistance(rowBgOver, rowBg) < 16) {
+		rowBgOver = BlendOpaque(rowBg, contrastTarget, isLight ? 0.065 : 0.075);
+	}
+	if (attention && fg.isValid()) {
+		rowBgOver = BlendOpaque(rowBgOver, fg, isLight ? 0.10 : 0.14);
+	}
+	return { .background = rowBg, .backgroundOver = rowBgOver };
+}
+
+QRectF GroupedRowCardRect(const QRect &widgetRect) {
+	const auto insetX = float64(style::ConvertScale(kGroupedRowInsetX));
+	const auto insetY = float64(style::ConvertScale(kGroupedRowInsetY));
+	return QRectF(widgetRect).marginsRemoved(
+		QMarginsF(insetX, insetY, insetX, insetY));
+}
+
+QPainterPath GroupedRowCardPath(
+		const QRect &widgetRect,
+		const GroupedRowState &state) {
+	const auto outer = float64(style::ConvertScale(kGroupedRowOuterRadius));
+	const auto inner = float64(style::ConvertScale(kGroupedRowInnerRadius));
+	const auto topR = state.roundTop ? outer : inner;
+	const auto bottomR = state.roundBottom ? outer : inner;
+	return ExpressiveRoundedRectPath(
+		GroupedRowCardRect(widgetRect),
+		topR,
+		topR,
+		bottomR,
+		bottomR);
 }
 
 } // namespace Opex
