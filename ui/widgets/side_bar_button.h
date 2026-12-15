@@ -57,6 +57,9 @@ public:
 
 private:
 	void paintEvent(QPaintEvent *e) override;
+	void onStateChanged(State was, StateChangeSource source) override;
+	QImage prepareRippleMask() const override;
+	QPoint prepareRippleStartPosition() const override;
 
 	[[nodiscard]] const style::icon &computeIcon() const;
 	[[nodiscard]] int iconLeft() const;
@@ -78,6 +81,7 @@ private:
 	bool _showText = true;
 	bool _externalActiveIndicator = false;
 	std::optional<QRectF> _externalIndicatorRect;
+	Animations::Simple _pressAnimation;
 
 	Fn<bool()> _paused;
 	Text::MarkedContext _context;

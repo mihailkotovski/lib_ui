@@ -17,6 +17,9 @@
 #include <algorithm>
 #include <cmath>
 
+// OpexGram includes
+#include "opex/opex_expressive_ui.h"
+
 namespace Ui {
 namespace {
 
@@ -25,6 +28,8 @@ constexpr auto kPremiumLockedOpacity = 0.6;
 constexpr auto kActiveIndicatorWidth = 49;
 constexpr auto kActiveIndicatorHeight = 32;
 constexpr auto kActiveIndicatorMinMarginX = 5;
+constexpr auto kPressDuration = crl::time(95);
+constexpr auto kReleaseDuration = crl::time(160);
 
 [[nodiscard]] float64 PerceptualLuminance(const QColor &c) {
 	return (0.299 * c.redF()) + (0.587 * c.greenF()) + (0.114 * c.blueF());
@@ -236,6 +241,7 @@ void SideBarButton::setShowIcon(bool shown) {
 		return;
 	}
 	_showIcon = shown;
+	finishAnimating();
 	update();
 }
 
@@ -244,6 +250,7 @@ void SideBarButton::setShowText(bool shown) {
 		return;
 	}
 	_showText = shown;
+	finishAnimating();
 	_iconCache = _iconCacheActive = QImage();
 	if (const auto current = width()) {
 		resizeToWidth(current);
@@ -256,6 +263,8 @@ void SideBarButton::setExternalActiveIndicator(bool enabled) {
 		return;
 	}
 	_externalActiveIndicator = enabled;
+	_pressAnimation.stop();
+	finishAnimating();
 	if (!enabled) {
 		_externalIndicatorRect.reset();
 	}
@@ -336,6 +345,41 @@ int SideBarButton::resizeGetHeight(int newWidth) {
 	return result + std::max(add, 0);
 }
 
+void SideBarButton::onStateChanged(State was, StateChangeSource source) {
+	RippleButton::onStateChanged(was, source);
+	const auto pressed = isDown();
+	const auto wasPressed = !!(was & StateFlag::Down);
+	if (!_externalActiveIndicator || !_showIcon || wasPressed == pressed) {
+		return;
+	}
+	_pressAnimation.start(
+		[this] { update(); },
+		_pressAnimation.value(wasPressed ? 1. : 0.),
+		pressed ? 1. : 0.,
+		pressed ? kPressDuration : kReleaseDuration,
+		Opex::ExpressiveEffectsFast());
+}
+
+QImage SideBarButton::prepareRippleMask() const {
+	if (!_externalActiveIndicator || !_showIcon) {
+		return RippleButton::prepareRippleMask();
+	}
+	const auto pill = activeIndicatorRect();
+	const auto radius = pill.height() / 2.;
+	return RippleAnimation::MaskByDrawer(size(), false, [&](QPainter &p) {
+		p.drawRoundedRect(pill, radius, radius);
+	});
+}
+
+QPoint SideBarButton::prepareRippleStartPosition() const {
+	const auto point = RippleButton::prepareRippleStartPosition();
+	if (!_externalActiveIndicator || !_showIcon) {
+		return point;
+	}
+	const auto pill = activeIndicatorRect();
+	return pill.contains(point) ? point : pill.center().toPoint();
+}
+
 void SideBarButton::paintEvent(QPaintEvent *e) {
 	auto p = Painter(this);
 	const auto clip = e->rect();
@@ -346,9 +390,14 @@ void SideBarButton::paintEvent(QPaintEvent *e) {
 		: _st.textBg;
 	p.fillRect(clip, bg);
 
-	RippleButton::paintRipple(p, 0, 0);
-
 	if (useExternalIndicator) {
+		p.save();
+		const auto pill = activeIndicatorRect();
+		const auto progress = _pressAnimation.value(isDown() ? 1. : 0.);
+		const auto scale = 1. - 0.055 * progress;
+		p.translate(pill.center());
+		p.scale(scale, scale);
+		p.translate(-pill.center());
 		const auto clipF = QRectF(clip).adjusted(-1., -1., 1., 1.);
 		const auto paintPill = [&](const QRectF &rect, const QColor &color) {
 			if (rect.isEmpty() || !rect.intersects(clipF)) {
@@ -362,11 +411,16 @@ void SideBarButton::paintEvent(QPaintEvent *e) {
 			p.setBrush(Qt::NoBrush);
 		};
 		if (!_active && isOver() && !forceRippled()) {
-			paintPill(activeIndicatorRect(), HoverIndicatorColor(_st));
+			paintPill(pill, HoverIndicatorColor(_st));
 		}
 		if (_externalIndicatorRect) {
 			paintPill(*_externalIndicatorRect, ActiveIndicatorColor(_st));
 		}
+		const auto ripple = anim::with_alpha(_st.textFgActive->c, 0.18);
+		paintRipple(p, 0, 0, &ripple);
+		p.restore();
+	} else {
+		paintRipple(p, 0, 0);
 	}
 
 	if (_lock.locked) {
