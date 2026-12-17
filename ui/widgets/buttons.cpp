@@ -29,6 +29,17 @@
 namespace Ui {
 namespace {
 
+constexpr auto kPressDuration = crl::time(120);
+constexpr auto kMinPressDuration = crl::time(70);
+constexpr auto kReleaseDuration = crl::time(180);
+constexpr auto kWaveDuration = crl::time(270);
+constexpr auto kWaveFadeIn = crl::time(55);
+constexpr auto kPressedRadiusRatio = 12. / 17.;
+
+[[nodiscard]] float64 SmoothStep(float64 t) {
+	return t * t * (3. - 2. * t);
+}
+
 class SimpleRippleButton : public RippleButton {
 public:
 	using RippleButton::RippleButton;
@@ -303,6 +314,67 @@ void FlatButton::setTextMargins(QMargins margins) {
 	update();
 }
 
+struct RoundButton::Press {
+	Animations::Simple elapsed;
+	QPoint origin;
+	float64 from = 0.;
+	crl::time releaseAt = 0;
+
+	void release(Fn<void()> update) {
+		// A quick tap still shows the press without delaying the click.
+		const auto now = crl::time(age());
+		releaseAt = std::max(now, kMinPressDuration);
+		const auto end = releaseAt + kReleaseDuration;
+		elapsed.start(std::move(update), now, end, end - now);
+	}
+
+	[[nodiscard]] float64 age() const {
+		return elapsed.value(releaseAt
+			? releaseAt + kReleaseDuration
+			: kWaveDuration);
+	}
+
+	[[nodiscard]] float64 releaseProgress() const {
+		return releaseAt
+			? std::clamp((age() - releaseAt) / kReleaseDuration, 0., 1.)
+			: 0.;
+	}
+
+	[[nodiscard]] float64 pressure() const {
+		const auto held = releaseAt ? std::min(age(), float64(releaseAt)) : age();
+		const auto progress = SmoothStep(std::min(held / kPressDuration, 1.));
+		const auto value = from + (1. - from) * progress;
+		return value * (1. - anim::easeOutCubic(1., releaseProgress()));
+	}
+
+	void paintWave(
+			QPainter &p,
+			const QPainterPath &path,
+			const QRect &rect,
+			QColor color) const {
+		const auto t = std::min(age() / kWaveDuration, 1.);
+		const auto fade = std::min(age() / kWaveFadeIn, 1.);
+		const auto opacity = anim::easeOutCubic(1., fade)
+			* (1. - SmoothStep(releaseProgress()));
+		if (!opacity || !color.alpha()) {
+			return;
+		}
+		const auto offset = origin - rect.topLeft();
+		const auto x = std::max(offset.x(), rect.width() - offset.x());
+		const auto y = std::max(offset.y(), rect.height() - offset.y());
+		const auto radius = std::hypot(x, y) * anim::easeOutCubic(1.7, t);
+		auto wave = QRadialGradient(origin, radius);
+		color.setAlphaF(color.alphaF() * 0.12 * opacity);
+		wave.setColorAt(0., color);
+		color.setAlphaF(color.alphaF() * 0.9);
+		wave.setColorAt(0.52, color);
+		color.setAlpha(0);
+		wave.setColorAt(1., color);
+		const auto hq = PainterHighQualityEnabler(p);
+		p.fillPath(path, wave);
+	}
+};
+
 RoundButton::RoundButton(
 	QWidget *parent,
 	rpl::producer<QString> text,
@@ -320,29 +392,39 @@ RoundButton::RoundButton(
 	}, lifetime());
 	Opex::ExpressiveUiConfigChanges(
 	) | rpl::on_next([=] {
-		_pressAnimation.stop();
+		_press.reset();
 		update();
 	}, lifetime());
 }
 
 void RoundButton::onStateChanged(State was, StateChangeSource source) {
-	RippleButton::onStateChanged(was, source);
 	const auto wasDown = static_cast<bool>(was & StateFlag::Down);
 	const auto down = isDown();
-	if (down == wasDown) {
-		return;
+	if (!Opex::GetExpressiveUiConfig().morphButtons
+		|| isDisabled()
+		|| source == StateChangeSource::ByUser) {
+		_press.reset();
+	} else if (down && !wasDown) {
+		const auto from = _press ? _press->pressure() : 0.;
+		_press = std::make_unique<Press>();
+		_press->from = from;
+		const auto pos = mapFromGlobal(QCursor::pos());
+		_press->origin = rect().contains(pos) ? pos : rect().center();
+		if (!anim::Disabled()) {
+			_press->elapsed.start(
+				[this] { update(); },
+				0.,
+				kWaveDuration,
+				kWaveDuration);
+		}
+	} else if (!down && wasDown && _press) {
+		if (anim::Disabled()) {
+			_press.reset();
+		} else {
+			_press->release([this] { update(); });
+		}
 	}
-	if (!Opex::GetExpressiveUiConfig().morphButtons || isDisabled()) {
-		_pressAnimation.stop();
-		return;
-	}
-	const auto current = _pressAnimation.value(wasDown ? 1. : 0.);
-	_pressAnimation.start(
-		[this] { update(); },
-		current,
-		down ? 1. : 0.,
-		down ? 115 : 280,
-		down ? Opex::ExpressiveEffectsFast() : Opex::ExpressiveSpatialFast());
+	RippleButton::onStateChanged(was, source);
 }
 
 void RoundButton::setTextTransform(RoundButtonTextTransform transform) {
@@ -515,46 +597,21 @@ void RoundButton::paintEvent(QPaintEvent *e) {
 	if (_fullWidthOverride < 0) {
 		rounded = QRect(0, rounded.top(), innerWidth - _fullWidthOverride, rounded.height());
 	}
-	const auto expressive = Opex::GetExpressiveUiConfig().morphButtons
-		&& !isDisabled();
-	const auto pressRaw = expressive
-		? _pressAnimation.value(isDown() ? 1. : 0.)
-		: 0.;
-	const auto useMorph = expressive && (std::abs(pressRaw) > 0.001);
-	const auto press = std::clamp(pressRaw, -0.14, 1.15);
+	if (_press && _press->releaseAt && !_press->elapsed.animating()) {
+		_press.reset();
+	}
 
 	const auto fillRect = myrtlrect(rounded);
 	auto morphPath = QPainterPath();
-	if (useMorph && !fillRect.isEmpty()) {
-		const auto minPad = std::min({
-			_st.padding.left(),
-			_st.padding.top(),
-			_st.padding.right(),
-			_st.padding.bottom(),
-		});
-		const auto effectivePress = (minPad >= 2)
-			? press
-			: std::max(press, 0.);
-		auto fillF = QRectF(fillRect);
-		if (_penOverride && _penOverride->style() != Qt::NoPen) {
-			const auto inset = _penOverride->widthF() * 0.5;
-			fillF.adjust(inset, inset, -inset, -inset);
-		}
-		const auto insetX = std::clamp(fillF.width() * 0.012, 0.7, 1.8)
-			* effectivePress;
-		const auto insetY = std::clamp(fillF.height() * 0.028, 0.5, 1.3)
-			* effectivePress;
-		fillF.adjust(insetX, insetY, -insetX, -insetY);
-
-		const auto halfH = fillF.height() * 0.5;
+	if (_press && !fillRect.isEmpty()) {
+		const auto fillF = QRectF(fillRect);
+		const auto maxR = std::min(fillF.width(), fillF.height()) * 0.5;
+		const auto scale = 1. - (1. - kPressedRadiusRatio) * _press->pressure();
 		const auto morphCorner = [&](float64 baseR) {
-			const auto targetR = (baseR >= halfH * 0.45)
-				? std::clamp(halfH * 0.36, 5., std::max(5., halfH - 3.))
-				: std::min(halfH, baseR + std::clamp(halfH * 0.42, 4., 8.));
-			return std::clamp(baseR + (targetR - baseR) * press, 2., halfH);
+			return std::min(baseR, maxR) * scale;
 		};
 		if (_fullRadius) {
-			const auto r = morphCorner(halfH);
+			const auto r = morphCorner(rounded.height() / 2);
 			morphPath = Opex::ExpressiveRoundedRectPath(fillF, r, r, r, r);
 		} else if (_cornerRadii) {
 			const auto &c = *_cornerRadii;
@@ -573,7 +630,7 @@ void RoundButton::paintEvent(QPaintEvent *e) {
 
 	const auto drawRect = [&](const RoundRect &rect) {
 		const auto fill = fillRect;
-		if (useMorph && !morphPath.isEmpty()) {
+		if (!morphPath.isEmpty()) {
 			PainterHighQualityEnabler hq(p);
 			p.setPen(_penOverride ? *_penOverride : Qt::NoPen);
 			p.setBrush(_brushOverride ? *_brushOverride : rect.color()->b);
@@ -606,7 +663,7 @@ void RoundButton::paintEvent(QPaintEvent *e) {
 		}
 	};
 	const auto paintMorphedRipple = [&](const QPoint &pos, const QColor *color) {
-		if (useMorph && !morphPath.isEmpty()) {
+		if (!morphPath.isEmpty()) {
 			p.save();
 			p.setClipPath(morphPath, Qt::IntersectClip);
 			paintRipple(p, pos, color);
@@ -630,6 +687,16 @@ void RoundButton::paintEvent(QPaintEvent *e) {
 		paintMorphedRipple(
 			rounded.topLeft(),
 			_rippleOverride ? &*_rippleOverride : nullptr);
+	}
+	if (!morphPath.isEmpty()
+		&& _st.ripple.showDuration
+		&& !forceRippled()
+		&& (_rippleOverride || _st.ripple.color->c.alpha())) {
+		_press->paintWave(
+			p,
+			morphPath,
+			fillRect,
+			_rippleOverride.value_or(_textFgOverride.value_or(_st.textFgOver->c)));
 	}
 
 	const auto textTop = _st.padding.top() + _st.textTop;
@@ -712,6 +779,9 @@ QImage RoundButton::prepareRippleMask() const {
 }
 
 QPoint RoundButton::prepareRippleStartPosition() const {
+	if (_press || (isDisabled() && Opex::GetExpressiveUiConfig().morphButtons)) {
+		return DisabledRippleStartPosition();
+	}
 	return mapFromGlobal(QCursor::pos()) - QPoint(_st.padding.left(), _st.padding.top());
 }
 

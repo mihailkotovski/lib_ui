@@ -195,6 +195,8 @@ protected:
 	QPoint prepareRippleStartPosition() const override;
 
 private:
+	struct Press;
+
 	void setNumbersText(const QString &numbersText, int numbers);
 	void numbersAnimationCallback();
 	void resizeToText(const TextWithEntities &text);
@@ -220,7 +222,7 @@ private:
 	RoundButtonTextTransform _transform = RoundButtonTextTransform::NoTransform;
 	bool _fullRadius = false;
 	std::optional<std::array<int, 4>> _cornerRadii;
-	Ui::Animations::Simple _pressAnimation;
+	std::unique_ptr<Press> _press;
 
 };
 
