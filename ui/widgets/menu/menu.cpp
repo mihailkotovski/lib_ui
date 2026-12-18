@@ -15,6 +15,10 @@
 #include <QtGui/QtEvents>
 #include <QtWidgets/QApplication>
 
+// OpexGram includes
+#include "opex/opex_popup_frost.h"
+
+
 namespace Ui::Menu {
 
 Menu::Menu(QWidget *parent, const style::Menu &st)
@@ -54,7 +58,9 @@ void Menu::init() {
 
 	paintRequest(
 	) | rpl::on_next([=](const QRect &clip) {
-		QPainter(this).fillRect(clip, _st.itemBg);
+		if (!_isPopupMenu || !Opex::HasPopupFrost(this)) {
+			QPainter(this).fillRect(clip, _st.itemBg);
+		}
 	}, lifetime());
 
 	positionValue(

@@ -9,6 +9,10 @@
 #include "ui/painter.h"
 #include "styles/style_widgets.h"
 
+// OpexGram includes
+#include "opex/opex_popup_frost.h"
+
+
 namespace Ui::Menu {
 
 Separator::Separator(
@@ -29,7 +33,11 @@ Separator::Separator(
 	) | rpl::on_next([=] {
 		Painter p(this);
 
-		p.fillRect(0, 0, width(), _height, _bg);
+		if (!Opex::HasPopupFrost(this)) {
+			p.fillRect(0, 0, width(), _height, _bg);
+		} else {
+			p.setOpacity(0.55);
+		}
 		p.fillRect(
 			_padding.left(),
 			_padding.top(),

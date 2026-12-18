@@ -19,6 +19,7 @@
 
 // OpexGram includes
 #include "opex/opex_expressive_ui.h"
+#include "opex/opex_popup_frost.h"
 
 
 namespace Ui::Menu {
@@ -269,14 +270,23 @@ void ItemBase::paintPopupBackground(
 		const style::Menu &st,
 		const QRect &bounds,
 		bool selected) const {
+	const auto frost = Opex::HasPopupFrost(this);
 	if (!isExpressivePopup()) {
+		if (frost) {
+			if (selected) {
+				p.fillRect(bounds, st.itemBgOver);
+			}
+			return;
+		}
 		if (selected && st.itemBgOver->c.alpha() < 255) {
 			p.fillRect(bounds, st.itemBg);
 		}
 		p.fillRect(bounds, selected ? st.itemBgOver : st.itemBg);
 		return;
 	}
-	p.fillRect(bounds, st.itemBg);
+	if (!frost) {
+		p.fillRect(bounds, st.itemBg);
+	}
 	const auto opacity = (selected && isEnabled())
 		? (isSelected() ? selectionHighlightOpacity() : 1.)
 		: 0.;

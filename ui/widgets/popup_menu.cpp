@@ -32,6 +32,7 @@
 
 // OpexGram includes
 #include "opex/opex_expressive_ui.h"
+#include "opex/opex_popup_frost.h"
 
 
 namespace Ui {
@@ -422,6 +423,7 @@ void PopupMenu::paintEvent(QPaintEvent *e) {
 }
 
 void PopupMenu::paintBg(QPainter &p) {
+	Opex::PaintPopupFrost(p, this, _inner, QPoint());
 	if (!_useTransparency) {
 		p.fillRect(0, 0, width() - _padding.right(), _padding.top(), _st.shadowFallback);
 		p.fillRect(width() - _padding.right(), 0, _padding.right(), height() - _padding.bottom(), _st.shadowFallback);
@@ -940,6 +942,7 @@ QImage PopupMenu::grabForPanelAnimation() {
 		QPainter p(&result);
 		_grabbingForPanelAnimation = true;
 		p.fillRect(_inner, _st.menu.itemBg);
+		Opex::PaintPopupFrost(p, this, _inner, QPoint());
 		for (const auto child : children()) {
 			if (const auto widget = qobject_cast<QWidget*>(child)) {
 				// Submenus are windows of their own, they are not a part
@@ -1188,6 +1191,17 @@ bool PopupMenu::prepareGeometryFor(
 }
 
 void PopupMenu::showPrepared(TriggeredSource source) {
+	const auto guard = base::make_weak(this);
+	Opex::PreparePopupFrost(this, _parent);
+	if (!guard) {
+		return;
+	}
+	if (Opex::HasPopupFrost(this)) {
+		_menu->setAttribute(Qt::WA_OpaquePaintEvent, false);
+		if (_stashedContent) {
+			_stashedContent->menu->setAttribute(Qt::WA_OpaquePaintEvent, false);
+		}
+	}
 	startShowAnimation();
 
 	if (::Platform::IsWindows()) {
@@ -1241,6 +1255,9 @@ void PopupMenu::setupMenuWidget() {
 
 	paddingWrap->paintRequest(
 	) | rpl::on_next([=](QRect clip) {
+		if (Opex::HasPopupFrost(this)) {
+			return;
+		}
 		const auto top = clip.intersected(
 			QRect(0, 0, paddingWrap->width(), _st.scrollPadding.top()));
 		const auto bottom = clip.intersected(QRect(
@@ -1451,7 +1468,9 @@ void PopupMenu::swapStashed(SwitchDirection direction) {
 			return;
 		}
 		auto p = QPainter(raw->overlay.data());
-		p.fillRect(raw->overlay->rect(), _st.menu.itemBg);
+		if (!Opex::HasPopupFrost(this)) {
+			p.fillRect(raw->overlay->rect(), _st.menu.itemBg);
+		}
 
 		const auto progress = raw->animation.value(1.);
 		const auto dir = (raw->direction == SwitchDirection::LeftToRight)

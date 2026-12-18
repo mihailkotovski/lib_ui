@@ -43,6 +43,8 @@ PRIVATE
     opex/opex_expressive_ui.h
     opex/opex_input_animator.cpp
     opex/opex_input_animator.h
+    opex/opex_popup_frost.cpp
+    opex/opex_popup_frost.h
     opex/opex_text_animation_config.cpp
     opex/opex_text_animation_config.h
 
