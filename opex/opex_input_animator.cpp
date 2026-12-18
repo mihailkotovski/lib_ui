@@ -225,17 +225,13 @@ constexpr auto kMaxOutlineSampleCells = 24;
 }
 
 [[nodiscard]] QColor RainbowColor(const QColor &base, crl::time now) {
-	auto h = qreal(0);
-	auto s = qreal(0);
-	auto v = qreal(0);
-	auto a = qreal(1);
-	base.getHsvF(&h, &s, &v, &a);
-	const auto hue = float64(now % kRainbowPeriodMs) / float64(kRainbowPeriodMs);
+	const auto hsv = base.toHsv();
+	const auto hue = float(now % kRainbowPeriodMs) / float(kRainbowPeriodMs);
 	return QColor::fromHsvF(
-		std::clamp(hue, 0., 0.9999),
-		std::max(s, qreal(0.6)),
-		std::max(v, qreal(0.8)),
-		a);
+		std::clamp(hue, 0.f, 0.9999f),
+		std::max(hsv.hsvSaturationF(), 0.6f),
+		std::max(hsv.valueF(), 0.8f),
+		hsv.alphaF());
 }
 
 [[nodiscard]] QImage FastGaussianBlurPremultiplied(
