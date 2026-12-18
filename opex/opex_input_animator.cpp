@@ -732,8 +732,8 @@ struct TextDiff {
 [[nodiscard]] TextDiff ComputeTextDiff(
 		const QString &oldText,
 		const QString &newText) {
-	const auto oldLen = oldText.size();
-	const auto newLen = newText.size();
+	const auto oldLen = int(oldText.size());
+	const auto newLen = int(newText.size());
 	const auto minLen = std::min(oldLen, newLen);
 
 	auto prefix = 0;
@@ -767,8 +767,8 @@ void DisambiguateDeletionDiff(
 		&& cursorPos < diff.pos
 		&& cursorPos + diff.removed <= oldText.size()
 		&& cursorPos <= newText.size()
-		&& oldText.mid(0, cursorPos) == newText.mid(0, cursorPos)
-		&& oldText.mid(cursorPos + diff.removed) == newText.mid(cursorPos)) {
+		&& QStringView(oldText).mid(0, cursorPos) == QStringView(newText).mid(0, cursorPos)
+		&& QStringView(oldText).mid(cursorPos + diff.removed) == QStringView(newText).mid(cursorPos)) {
 		diff.pos = cursorPos;
 	}
 }
@@ -893,7 +893,7 @@ void DisambiguateDeletionDiff(
 	if (finder.isAtBoundary()) {
 		return pos;
 	}
-	const auto prev = finder.toPreviousBoundary();
+	const auto prev = int(finder.toPreviousBoundary());
 	return (prev >= 0) ? prev : 0;
 }
 
@@ -909,7 +909,7 @@ void DisambiguateDeletionDiff(
 	if (finder.isAtBoundary()) {
 		return pos;
 	}
-	const auto next = finder.toNextBoundary();
+	const auto next = int(finder.toNextBoundary());
 	return (next >= 0) ? next : length;
 }
 
@@ -1134,7 +1134,7 @@ void BuildLineEditLayout(
 		metrics.contentRect.width(),
 		fmHeight);
 
-	const auto cursorPos = std::clamp(edit->cursorPosition(), 0, text.size());
+	const auto cursorPos = std::clamp(edit->cursorPosition(), 0, int(text.size()));
 	const auto cix = line.isValid() ? int(std::lround(line.cursorToX(cursorPos))) : 0;
 	metrics.widthUsed = line.isValid() ? (int(std::lround(line.naturalTextWidth())) + 1) : 1;
 
@@ -1178,7 +1178,7 @@ void BuildLineEditLayout(
 	auto selections = QVector<QTextLayout::FormatRange>();
 	if (edit->hasSelectedText()) {
 		const auto selStart = edit->selectionStart();
-		const auto selLen = edit->selectedText().size();
+		const auto selLen = int(edit->selectedText().size());
 		if (selStart >= 0 && selLen > 0) {
 			auto range = QTextLayout::FormatRange();
 			range.start = selStart;
@@ -2787,7 +2787,7 @@ void TextEditAnimator::captureSnapshot() {
 		auto posInBlock = 0;
 		while (posInBlock < blockLen && int(_snapshot.size()) < kMaxSnapshotClusters) {
 			finder.setPosition(posInBlock);
-			auto nextInBlock = finder.toNextBoundary();
+			auto nextInBlock = int(finder.toNextBoundary());
 			if (nextInBlock <= posInBlock || nextInBlock > blockLen) {
 				nextInBlock = posInBlock + 1;
 			}
@@ -3208,7 +3208,7 @@ void TextEditAnimator::spawnGlyphs(
 		int from,
 		int till,
 		crl::time now) {
-	const auto length = text.size();
+	const auto length = int(text.size());
 	if (from >= till || length <= 0) {
 		return;
 	}
@@ -3221,7 +3221,7 @@ void TextEditAnimator::spawnGlyphs(
 	auto pos = start;
 	while (pos < end && int(_glyphs.size()) < kMaxAnimatingGlyphs) {
 		finder.setPosition(pos);
-		auto next = finder.toNextBoundary();
+		auto next = int(finder.toNextBoundary());
 		if (next <= pos || next > end) {
 			next = std::min(pos + 1, end);
 		}
@@ -3945,7 +3945,7 @@ bool TextEditAnimator::handlePaint(QPaintEvent *e, bool hasPreedit) {
 				if (posInBlock < blockText.size()) {
 					auto finder = QTextBoundaryFinder(QTextBoundaryFinder::Grapheme, blockText);
 					finder.setPosition(posInBlock);
-					auto next = finder.toNextBoundary();
+					auto next = int(finder.toNextBoundary());
 					if (next <= posInBlock || next > blockText.size()) {
 						next = posInBlock + 1;
 					}
@@ -4183,7 +4183,7 @@ void LineEditAnimator::stepAnimation() {
 	}
 	const auto now = crl::now();
 	const auto duration = crl::time(std::max(1, config.durationMs));
-	const auto textLen = _edit->displayText().size();
+	const auto textLen = int(_edit->displayText().size());
 
 	const auto prevGlyphCount = _glyphs.size();
 	const auto prevGhostCount = _ghosts.size();
@@ -4425,7 +4425,7 @@ void LineEditAnimator::spawnGlyphs(
 		int from,
 		int till,
 		crl::time now) {
-	const auto length = text.size();
+	const auto length = int(text.size());
 	if (from >= till || length <= 0) {
 		return;
 	}
@@ -4438,7 +4438,7 @@ void LineEditAnimator::spawnGlyphs(
 	auto pos = start;
 	while (pos < end && int(_glyphs.size()) < kMaxAnimatingGlyphs) {
 		finder.setPosition(pos);
-		auto next = finder.toNextBoundary();
+		auto next = int(finder.toNextBoundary());
 		if (next <= pos || next > end) {
 			next = std::min(pos + 1, end);
 		}
@@ -4516,7 +4516,7 @@ void LineEditAnimator::onTextEdited(
 			auto pos = start;
 			while (pos < end && int(cells.size()) < kMaxGhosts) {
 				finder.setPosition(pos);
-				auto next = finder.toNextBoundary();
+				auto next = int(finder.toNextBoundary());
 				if (next <= pos || next > end) {
 					next = std::min(pos + 1, end);
 				}
@@ -4719,7 +4719,7 @@ void LineEditAnimator::paint(
 		}
 	}
 
-	const auto cursorPos = std::clamp(_edit->cursorPosition(), 0, text.size());
+	const auto cursorPos = std::clamp(_edit->cursorPosition(), 0, int(text.size()));
 	const auto &topLeft = metrics.topLeft;
 	const auto lineHeight = metrics.lineHeight;
 	const auto fontSize = metrics.fontSize;
@@ -4854,7 +4854,7 @@ void LineEditAnimator::paint(
 			if (cursorPos < text.size()) {
 				auto finder = QTextBoundaryFinder(QTextBoundaryFinder::Grapheme, text);
 				finder.setPosition(cursorPos);
-				auto next = finder.toNextBoundary();
+				auto next = int(finder.toNextBoundary());
 				if (next <= cursorPos || next > text.size()) {
 					next = cursorPos + 1;
 				}

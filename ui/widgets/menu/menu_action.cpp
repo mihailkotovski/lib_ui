@@ -105,7 +105,7 @@ QAccessible::State Action::accessibilityChildState(int index) const {
 }
 
 void Action::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 	paint(p);
 }
 
@@ -113,7 +113,7 @@ void Action::paintBackground(QPainter &p, bool selected) {
 	paintPopupBackground(p, _st, QRect(0, 0, width(), _height), selected);
 }
 
-void Action::paintText(Painter &p) {
+void Action::paintText(QPainter &p) {
 	_text.drawLeftElided(
 		p,
 		_st.itemPadding.left(),
@@ -122,7 +122,7 @@ void Action::paintText(Painter &p) {
 		width());
 }
 
-void Action::paint(Painter &p) {
+void Action::paint(QPainter &p) {
 	const auto enabled = isEnabled();
 	const auto selected = isSelected();
 	paintBackground(p, selected);
@@ -157,7 +157,8 @@ void Action::paint(Painter &p) {
 		p.setPen(selected
 			? _st.itemFgShortcutOver
 			: (enabled ? _st.itemFgShortcut : _st.itemFgShortcutDisabled));
-		p.drawTextRight(
+		Ui::DrawTextRight(
+			p,
 			_st.itemPadding.right(),
 			_st.itemPadding.top(),
 			width(),

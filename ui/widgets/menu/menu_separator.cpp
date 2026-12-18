@@ -6,8 +6,9 @@
 //
 #include "ui/widgets/menu/menu_separator.h"
 
-#include "ui/painter.h"
 #include "styles/style_widgets.h"
+
+#include <QtGui/QPainter>
 
 // OpexGram includes
 #include "opex/opex_popup_frost.h"
@@ -29,7 +30,7 @@ Separator::Separator(
 	fitToMenuWidth();
 	paintRequest(
 	) | rpl::on_next([=] {
-		Painter p(this);
+		auto p = QPainter(this);
 
 		if (!Opex::HasPopupFrost(this)) {
 			p.fillRect(0, 0, width(), _height, _bg);

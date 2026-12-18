@@ -131,7 +131,6 @@ private:
 //		int height = 0;
 //	};
 //	void setup();
-//	void paint(Painter &p, QRect clip) const;
 //	[[nodiscard]] int countContentHeight(int width, int outerHeight);
 //
 //	void mouseMove(QPoint position);

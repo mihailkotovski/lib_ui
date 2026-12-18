@@ -934,25 +934,25 @@ void PopupMenu::refreshAnimationCache() {
 
 void PopupMenu::prepareShowAnimation() {
 	auto opacityAnimation = base::take(_a_opacity);
-		showChildren();
-		auto cache = grabForPanelAnimation();
-		_a_opacity = base::take(opacityAnimation);
+	showChildren();
+	auto cache = grabForPanelAnimation();
+	_a_opacity = base::take(opacityAnimation);
 
-		const auto pixelRatio = style::DevicePixelRatio();
-		const auto radius = outerRadius();
-		_showAnimation = std::make_unique<PanelAnimation>(_st.animation, _origin);
-		_showAnimation->setFinalImage(
-			std::move(cache),
-			QRect(_inner.topLeft() * pixelRatio, _inner.size() * pixelRatio),
-			radius);
-		if (_useTransparency) {
-			if (radius > 0) {
-				_showAnimation->setCornerMasks(Images::CornersMask(radius));
-			}
-		} else {
-			_showAnimation->setSkipShadow(true);
+	const auto pixelRatio = style::DevicePixelRatio();
+	const auto radius = outerRadius();
+	_showAnimation = std::make_unique<PanelAnimation>(_st.animation, _origin);
+	_showAnimation->setFinalImage(
+		std::move(cache),
+		QRect(_inner.topLeft() * pixelRatio, _inner.size() * pixelRatio),
+		radius);
+	if (_useTransparency) {
+		if (radius > 0) {
+			_showAnimation->setCornerMasks(Images::CornersMask(radius));
 		}
-		_showAnimation->start();
+	} else {
+		_showAnimation->setSkipShadow(true);
+	}
+	_showAnimation->start();
 }
 
 void PopupMenu::startShowAnimation() {
