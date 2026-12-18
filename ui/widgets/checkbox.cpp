@@ -335,6 +335,7 @@ void ToggleView::paint(QPainter &p, int left, int top, int outerWidth) {
 		outerWidth);
 	const auto fgBrush = anim::brush(_st->untoggledFg, _st->toggledFg, toggled);
 
+
 	p.setPen(Qt::NoPen);
 	p.setBrush(fgBrush);
 	p.drawRoundedRect(bgRect, innerRadius, innerRadius);

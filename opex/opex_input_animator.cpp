@@ -767,8 +767,8 @@ void DisambiguateDeletionDiff(
 		&& cursorPos < diff.pos
 		&& cursorPos + diff.removed <= oldText.size()
 		&& cursorPos <= newText.size()
-		&& oldText.midRef(0, cursorPos) == newText.midRef(0, cursorPos)
-		&& oldText.midRef(cursorPos + diff.removed) == newText.midRef(cursorPos)) {
+		&& oldText.mid(0, cursorPos) == newText.mid(0, cursorPos)
+		&& oldText.mid(cursorPos + diff.removed) == newText.mid(cursorPos)) {
 		diff.pos = cursorPos;
 	}
 }
