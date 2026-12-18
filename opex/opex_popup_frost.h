@@ -19,6 +19,6 @@ void PaintPopupFrost(
 	const QWidget *widget,
 	const QRect &bounds,
 	QPoint offset,
-	bool rounded = false);
+	float64 radius = 0.);
 
 } // namespace Opex

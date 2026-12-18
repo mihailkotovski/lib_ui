@@ -106,16 +106,15 @@ void PaintPopupFrost(
 		const QWidget *widget,
 		const QRect &bounds,
 		QPoint offset,
-		bool rounded) {
+		float64 radius) {
 	const auto window = widget->window();
 	const auto image = window->property(kProperty).value<PopupFrost>().image;
 	if (image.isNull() || bounds.isEmpty()) {
 		return;
 	}
 	p.save();
-	if (rounded) {
+	if (radius > 0.) {
 		auto path = QPainterPath();
-		const auto radius = bounds.height() / 2.;
 		path.addRoundedRect(bounds, radius, radius);
 		p.setRenderHint(QPainter::Antialiasing);
 		p.setClipPath(path, Qt::IntersectClip);
