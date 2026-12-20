@@ -1,13 +1,14 @@
 #include "opex/opex_expressive_ui.h"
 
+#include "ui/effects/animations.h"
 #include "ui/effects/ripple_animation.h"
 #include "ui/painter.h"
 #include "ui/style/style_core_scale.h"
-#include "ui/widgets/buttons.h"
 #include "styles/palette.h"
 
 #include <QtCore/QObject>
 #include <QtCore/QVariant>
+#include <QtWidgets/QWidget>
 #include <rpl/event_stream.h>
 
 #include <algorithm>
@@ -420,26 +421,6 @@ void PaintRowBackground(
 	p.fillRect(bounds, base);
 	const auto opacity = RowOpacity(p, bounds, row, selected);
 	PaintHighlight(p, bounds, base.color(), over, accent, opacity);
-}
-
-void PaintFlatButtonBackground(
-		QPainter &p,
-		Ui::FlatButton *button,
-		const QRect &inner,
-		const style::FlatButton &st) {
-	const auto accent = HighlightAccent(st.color->c, st.overColor->c);
-	PaintRowBackground(
-		p, inner, button, button->isOver(), st.bgColor, st.overBgColor->c, accent);
-	if (!GetExpressiveUiConfig().rowHighlight) {
-		button->paintRipple(p, 0, 0);
-		return;
-	}
-	p.save();
-	auto hq = PainterHighQualityEnabler(p);
-	p.setClipPath(HighlightPath(inner), Qt::IntersectClip);
-	const auto ripple = anim::with_alpha(accent, 0.14);
-	button->paintRipple(p, 0, 0, accent.isValid() ? &ripple : nullptr);
-	p.restore();
 }
 
 void SetGroupedRowState(QObject *row, GroupedRowState state) {

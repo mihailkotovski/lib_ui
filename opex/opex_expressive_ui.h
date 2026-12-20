@@ -13,16 +13,9 @@
 
 class QObject;
 
-namespace Ui {
-class FlatButton;
-namespace Animations {
+namespace Ui::Animations {
 class Simple;
-} // namespace Animations
-} // namespace Ui
-
-namespace style {
-struct FlatButton;
-} // namespace style
+} // namespace Ui::Animations
 
 namespace Opex {
 
@@ -121,11 +114,6 @@ void PaintRowBackground(
 	const QBrush &base,
 	const QColor &over,
 	const QColor &accent = {});
-void PaintFlatButtonBackground(
-	QPainter &p,
-	Ui::FlatButton *button,
-	const QRect &inner,
-	const style::FlatButton &st);
 
 void SetGroupedRowState(QObject *row, GroupedRowState state);
 void ClearGroupedRowState(QObject *row);

@@ -305,7 +305,9 @@ void FlatButton::paintEvent(QPaintEvent *e) {
 	QPainter p(this);
 
 	const auto inner = QRect(0, height() - _st.height, width(), _st.height);
-	Opex::PaintFlatButtonBackground(p, this, inner, _st);
+	p.fillRect(inner, isOver() ? _st.overBgColor : _st.bgColor);
+
+	paintRipple(p, 0, 0);
 
 	p.setFont(isOver() ? _st.overFont : _st.font);
 	p.setRenderHint(QPainter::TextAntialiasing);
