@@ -54,6 +54,17 @@ protected:
 
 };
 
+class SimpleSettingsButton final : public SimpleRippleButton {
+public:
+	using SimpleRippleButton::SimpleRippleButton;
+
+protected:
+	QImage prepareRippleMask() const override {
+		return Opex::RowRippleMask(size());
+	}
+
+};
+
 class SimpleCircleButton final : public SimpleRippleButton {
 public:
 	using SimpleRippleButton::SimpleRippleButton;
@@ -229,6 +240,11 @@ void RippleButton::ensureRipple() {
 }
 
 QImage RippleButton::prepareRippleMask() const {
+	if (Opex::GetExpressiveUiConfig().rowHighlight
+		&& dynamic_cast<const SettingsButton*>(this)
+		&& !Opex::LookupGroupedRowState(this)) {
+		return Opex::HighlightRippleMask(size());
+	}
 	return RippleAnimation::RectMask(size());
 }
 
@@ -289,9 +305,7 @@ void FlatButton::paintEvent(QPaintEvent *e) {
 	QPainter p(this);
 
 	const auto inner = QRect(0, height() - _st.height, width(), _st.height);
-	p.fillRect(inner, isOver() ? _st.overBgColor : _st.bgColor);
-
-	paintRipple(p, 0, 0);
+	Opex::PaintFlatButtonBackground(p, this, inner, _st);
 
 	p.setFont(isOver() ? _st.overFont : _st.font);
 	p.setRenderHint(QPainter::TextAntialiasing);
@@ -1188,7 +1202,11 @@ void SettingsButton::paintEvent(QPaintEvent *e) {
 		}
 	} else {
 		paintBg(p, e->rect(), paintOver);
-		paintRipple(p, 0, 0);
+		const auto accent = Opex::HighlightAccent(_st.textFg->c, _st.textFgOver->c);
+		const auto tinted = Opex::GetExpressiveUiConfig().rowHighlight
+			&& accent.isValid();
+		const auto ripple = anim::with_alpha(accent, 0.14);
+		paintRipple(p, 0, 0, tinted ? &ripple : nullptr);
 	}
 
 	const auto outerw = width();
@@ -1203,7 +1221,13 @@ void SettingsButton::paintBg(
 		QPainter &p,
 		const QRect &rect,
 		bool over) const {
-	p.fillRect(rect, over ? _st.textBgOver : _st.textBg);
+	if (!Opex::GetExpressiveUiConfig().rowHighlight) {
+		p.fillRect(rect, over ? _st.textBgOver : _st.textBg);
+		return;
+	}
+	Opex::PaintRowBackground(
+		p, this->rect(), this, over, _st.textBg, _st.textBgOver->c,
+		Opex::HighlightAccent(_st.textFg->c, _st.textFgOver->c));
 }
 
 void SettingsButton::paintText(QPainter &p, bool over, int outerw) const {
@@ -1311,14 +1335,13 @@ not_null<RippleButton*> CreateSimpleSettingsButton(
 		QWidget *parent,
 		const style::RippleAnimation &st,
 		const style::color &bg) {
-	const auto result = CreateChild<SimpleRippleButton>(parent, st);
+	const auto result = CreateChild<SimpleSettingsButton>(parent, st);
 	result->paintRequest() | rpl::on_next([result, bg] {
 		auto p = QPainter(result);
 		const auto paintOver = (result->isOver() || result->isDown())
 			&& !result->isDisabled();
-		if (paintOver) {
-			p.fillRect(result->rect(), bg);
-		}
+		Opex::PaintRowBackground(
+			p, result->rect(), result, paintOver, Qt::NoBrush, bg->c);
 		result->paintRipple(p, 0, 0);
 	}, result->lifetime());
 	return result;

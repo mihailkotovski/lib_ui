@@ -1,6 +1,10 @@
 #include "opex/opex_expressive_ui.h"
 
+#include "ui/effects/ripple_animation.h"
+#include "ui/painter.h"
 #include "ui/style/style_core_scale.h"
+#include "ui/widgets/buttons.h"
+#include "styles/palette.h"
 
 #include <QtCore/QObject>
 #include <QtCore/QVariant>
@@ -13,6 +17,12 @@ Q_DECLARE_METATYPE(Opex::GroupedRowState)
 
 namespace Opex {
 namespace {
+
+constexpr auto kExpressiveHighlightInsetX = 5;
+constexpr auto kExpressiveHighlightInsetY = 1;
+constexpr auto kExpressiveHighlightRadius = 9;
+constexpr auto kExpressiveSelectionDuration = crl::time(100);
+constexpr auto kExpressiveSelectionFromOpacity = 0.35;
 
 constexpr auto kGroupedRowInsetX = 10;
 constexpr auto kGroupedRowInsetY = 1;
@@ -41,6 +51,70 @@ constexpr auto kGroupedRowProperty = "opex_grouped_row";
 	return std::abs(a.red() - b.red())
 		+ std::abs(a.green() - b.green())
 		+ std::abs(a.blue() - b.blue());
+}
+
+[[nodiscard]] QPainterPath HighlightPath(const QRect &bounds) {
+	const auto x = style::ConvertScale(kExpressiveHighlightInsetX);
+	const auto y = style::ConvertScale(kExpressiveHighlightInsetY);
+	const auto inner = bounds.adjusted(x, y, -x, -y);
+	const auto rect = inner.isEmpty() ? bounds : inner;
+	const auto radius = std::min(
+		float64(style::ConvertScale(kExpressiveHighlightRadius)),
+		std::min(rect.width(), rect.height()) * 0.5);
+	auto path = QPainterPath();
+	path.addRoundedRect(QRectF(rect), radius, radius);
+	return path;
+}
+
+[[nodiscard]] QColor AttentionHighlight(const QColor &base, const QColor &accent) {
+	const auto bg = st::attentionButtonBgOver->c;
+	if (bg.alpha() > 0) {
+		const auto color = BlendOpaque(base, bg, bg.alphaF());
+		const auto samePolarity = (PerceptualLuminance(base) > 0.5)
+			== (PerceptualLuminance(st::windowBg->c) > 0.5);
+		if (samePolarity && ColorChannelDistance(color, base) >= 12) {
+			return color;
+		}
+	}
+	return BlendOpaque(base, accent, 0.11);
+}
+
+struct RowHover {
+	const void *row = nullptr;
+	QRect dirty;
+	Ui::Animations::Simple animation;
+};
+
+[[nodiscard]] float64 RowOpacity(
+		QPainter &p,
+		const QRect &bounds,
+		const void *row,
+		bool selected) {
+	if (anim::Disabled() || p.device()->devType() != QInternal::Widget) {
+		return selected ? 1. : 0.;
+	}
+	constexpr auto kProperty = "opex_row_hover";
+	const auto widget = static_cast<QWidget*>(p.device());
+	auto hover = widget->property(kProperty).value<std::shared_ptr<RowHover>>();
+	if (!selected) {
+		if (hover && hover->row == row) {
+			hover->animation.stop();
+			hover->row = nullptr;
+		}
+		return 0.;
+	}
+	if (!hover) {
+		hover = std::make_shared<RowHover>();
+		widget->setProperty(kProperty, QVariant::fromValue(hover));
+	}
+	hover->dirty = p.worldTransform().mapRect(bounds);
+	if (hover->row != row) {
+		hover->row = row;
+		StartHighlightAnimation(hover->animation, [widget, state = hover.get()] {
+			widget->update(state->dirty);
+		});
+	}
+	return hover->animation.value(1.);
 }
 
 ExpressiveUiConfig &MutableConfig() {
@@ -280,6 +354,92 @@ QColor ExpressiveContrastFg(const QColor &background) {
 	return (luminance > 0.62)
 		? QColor(0x18, 0x18, 0x18)
 		: QColor(0xff, 0xff, 0xff);
+}
+
+void StartHighlightAnimation(
+		Ui::Animations::Simple &animation,
+		Fn<void()> update) {
+	animation.stop();
+	animation.start(
+		std::move(update),
+		kExpressiveSelectionFromOpacity,
+		1.,
+		kExpressiveSelectionDuration,
+		ExpressiveEffectsFast());
+}
+
+QColor HighlightAccent(const QColor &fg, const QColor &fgOver) {
+	const auto attention = (fg == st::attentionButtonFg->c)
+		|| (fgOver == st::attentionButtonFgOver->c);
+	const auto distinct = (fg != st::windowFg->c)
+		|| (fgOver != st::windowFgOver->c);
+	return (attention && distinct)
+		? (fgOver.alpha() ? fgOver : fg)
+		: QColor();
+}
+
+void PaintHighlight(
+		QPainter &p,
+		const QRect &bounds,
+		const QColor &base,
+		const QColor &over,
+		const QColor &accent,
+		float64 opacity) {
+	if (opacity <= 0. || bounds.isEmpty()) {
+		return;
+	}
+	const auto color = accent.isValid() ? AttentionHighlight(base, accent) : over;
+	auto hq = PainterHighQualityEnabler(p);
+	p.fillPath(HighlightPath(bounds), anim::with_alpha(color, opacity));
+}
+
+QImage HighlightRippleMask(QSize size) {
+	return Ui::RippleAnimation::MaskByDrawer(size, false, [&](QPainter &p) {
+		p.drawPath(HighlightPath(QRect(QPoint(), size)));
+	});
+}
+
+QImage RowRippleMask(QSize size) {
+	return (GetExpressiveUiConfig().rowHighlight && !size.isEmpty())
+		? HighlightRippleMask(size)
+		: Ui::RippleAnimation::RectMask(size);
+}
+
+void PaintRowBackground(
+		QPainter &p,
+		const QRect &bounds,
+		const void *row,
+		bool selected,
+		const QBrush &base,
+		const QColor &over,
+		const QColor &accent) {
+	if (!GetExpressiveUiConfig().rowHighlight) {
+		p.fillRect(bounds, selected ? QBrush(over) : base);
+		return;
+	}
+	p.fillRect(bounds, base);
+	const auto opacity = RowOpacity(p, bounds, row, selected);
+	PaintHighlight(p, bounds, base.color(), over, accent, opacity);
+}
+
+void PaintFlatButtonBackground(
+		QPainter &p,
+		Ui::FlatButton *button,
+		const QRect &inner,
+		const style::FlatButton &st) {
+	const auto accent = HighlightAccent(st.color->c, st.overColor->c);
+	PaintRowBackground(
+		p, inner, button, button->isOver(), st.bgColor, st.overBgColor->c, accent);
+	if (!GetExpressiveUiConfig().rowHighlight) {
+		button->paintRipple(p, 0, 0);
+		return;
+	}
+	p.save();
+	auto hq = PainterHighQualityEnabler(p);
+	p.setClipPath(HighlightPath(inner), Qt::IntersectClip);
+	const auto ripple = anim::with_alpha(accent, 0.14);
+	button->paintRipple(p, 0, 0, accent.isValid() ? &ripple : nullptr);
+	p.restore();
 }
 
 void SetGroupedRowState(QObject *row, GroupedRowState state) {

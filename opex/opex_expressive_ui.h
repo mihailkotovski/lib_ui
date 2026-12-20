@@ -13,6 +13,17 @@
 
 class QObject;
 
+namespace Ui {
+class FlatButton;
+namespace Animations {
+class Simple;
+} // namespace Animations
+} // namespace Ui
+
+namespace style {
+struct FlatButton;
+} // namespace style
+
 namespace Opex {
 
 struct ExpressiveUiConfig {
@@ -21,6 +32,7 @@ struct ExpressiveUiConfig {
 	bool checksAndRadios = true;
 	bool folderIndicator = true;
 	bool menuHighlight = true;
+	bool rowHighlight = true;
 	bool settingsGroups = true;
 
 	friend inline bool operator==(
@@ -89,6 +101,31 @@ void SetExpressiveUiConfig(const ExpressiveUiConfig &config);
 
 // Picks a high-contrast foreground color (white or dark ink) for a given fill.
 [[nodiscard]] QColor ExpressiveContrastFg(const QColor &background);
+
+void StartHighlightAnimation(Ui::Animations::Simple &animation, Fn<void()> update);
+[[nodiscard]] QColor HighlightAccent(const QColor &fg, const QColor &fgOver);
+void PaintHighlight(
+	QPainter &p,
+	const QRect &bounds,
+	const QColor &base,
+	const QColor &over,
+	const QColor &accent,
+	float64 opacity);
+[[nodiscard]] QImage HighlightRippleMask(QSize size);
+[[nodiscard]] QImage RowRippleMask(QSize size);
+void PaintRowBackground(
+	QPainter &p,
+	const QRect &bounds,
+	const void *row,
+	bool selected,
+	const QBrush &base,
+	const QColor &over,
+	const QColor &accent = {});
+void PaintFlatButtonBackground(
+	QPainter &p,
+	Ui::FlatButton *button,
+	const QRect &inner,
+	const style::FlatButton &st);
 
 void SetGroupedRowState(QObject *row, GroupedRowState state);
 void ClearGroupedRowState(QObject *row);

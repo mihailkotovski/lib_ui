@@ -7,15 +7,12 @@
 #include "ui/widgets/menu/menu_item_base.h"
 
 #include "ui/effects/ripple_animation.h"
-#include "ui/painter.h"
 #include "ui/widgets/menu/menu.h"
-#include "styles/palette.h"
 
 #include <QtCore/QPointer>
 #include <QtGui/QtEvents>
 
 #include <algorithm>
-#include <cmath>
 
 // OpexGram includes
 #include "opex/opex_expressive_ui.h"
@@ -23,87 +20,6 @@
 
 
 namespace Ui::Menu {
-namespace {
-
-constexpr auto kExpressiveHighlightInsetX = 5;
-constexpr auto kExpressiveHighlightInsetY = 1;
-constexpr auto kExpressiveHighlightRadius = 9;
-constexpr auto kExpressiveSelectionDuration = crl::time(100);
-constexpr auto kExpressiveSelectionFromOpacity = 0.35;
-
-[[nodiscard]] QRectF ExpressiveHighlightRect(const QRect &bounds) {
-	const auto insetX = float64(style::ConvertScale(kExpressiveHighlightInsetX));
-	const auto insetY = float64(style::ConvertScale(kExpressiveHighlightInsetY));
-	if (bounds.width() <= 2. * insetX || bounds.height() <= 2. * insetY) {
-		return QRectF(bounds);
-	}
-	return QRectF(bounds).marginsRemoved(
-		QMarginsF(insetX, insetY, insetX, insetY));
-}
-
-[[nodiscard]] float64 ExpressiveHighlightRadius(const QRectF &highlightRect) {
-	const auto desired = float64(style::ConvertScale(kExpressiveHighlightRadius));
-	return std::clamp(
-		desired,
-		0.,
-		std::min(highlightRect.width(), highlightRect.height()) * 0.5);
-}
-
-[[nodiscard]] float64 ColorLuminance(const QColor &c) {
-	return (0.299 * c.redF()) + (0.587 * c.greenF()) + (0.114 * c.blueF());
-}
-
-[[nodiscard]] int ColorDistance(const QColor &a, const QColor &b) {
-	return std::abs(a.red() - b.red())
-		+ std::abs(a.green() - b.green())
-		+ std::abs(a.blue() - b.blue());
-}
-
-[[nodiscard]] QColor BlendOver(
-		const QColor &base,
-		const QColor &top,
-		float64 alpha) {
-	const auto t = std::clamp(alpha, 0., 1.);
-	const auto inv = 1. - t;
-	return QColor(
-		std::clamp(int(std::lround(base.red() * inv + top.red() * t)), 0, 255),
-		std::clamp(int(std::lround(base.green() * inv + top.green() * t)), 0, 255),
-		std::clamp(int(std::lround(base.blue() * inv + top.blue() * t)), 0, 255));
-}
-
-[[nodiscard]] bool IsAttentionMenuStyle(const style::Menu &st) {
-	const auto fg = st.itemFg->c;
-	const auto fgOver = st.itemFgOver->c;
-	const auto matchesAttention = (fg == st::attentionButtonFg->c)
-		|| (fgOver == st::attentionButtonFgOver->c);
-	const auto differsFromDefault = (fg != st::windowFg->c)
-		|| (fgOver != st::windowFgOver->c);
-	return matchesAttention && differsFromDefault;
-}
-
-[[nodiscard]] QColor ExpressiveHighlightColor(const style::Menu &st) {
-	if (!IsAttentionMenuStyle(st)) {
-		return st.itemBgOver->c;
-	}
-	const auto base = st.itemBg->c;
-	const auto attentionBg = st::attentionButtonBgOver->c;
-	if (attentionBg.alpha() > 0) {
-		const auto composited = (attentionBg.alpha() < 255)
-			? BlendOver(base, attentionBg, attentionBg.alphaF())
-			: attentionBg;
-		const auto samePolarity = (ColorLuminance(base) > 0.5)
-			== (ColorLuminance(st::windowBg->c) > 0.5);
-		if (samePolarity && ColorDistance(composited, base) >= 12) {
-			return composited;
-		}
-	}
-	const auto accent = (st.itemFgOver->c.alpha() > 0)
-		? st.itemFgOver->c
-		: st.itemFg->c;
-	return BlendOver(base, accent, 0.11);
-}
-
-} // namespace
 
 ItemBase::ItemBase(
 	not_null<Menu*> parent,
@@ -139,12 +55,9 @@ void ItemBase::setSelected(
 			} else if (!wasSelected) {
 				_selectionAnimation.stop();
 				if (isExpressivePopup() && !anim::Disabled()) {
-					_selectionAnimation.start(
-						[=] { update(); },
-						kExpressiveSelectionFromOpacity,
-						1.,
-						kExpressiveSelectionDuration,
-						Opex::ExpressiveEffectsFast());
+					Opex::StartHighlightAnimation(
+						_selectionAnimation,
+						[=] { update(); });
 				}
 			}
 		}
@@ -250,9 +163,10 @@ void ItemBase::finishAnimating() {
 }
 
 bool ItemBase::isExpressivePopup() const {
-	return _menu
-		&& _menu->isPopupMenu()
-		&& Opex::GetExpressiveUiConfig().menuHighlight;
+	const auto &config = Opex::GetExpressiveUiConfig();
+	return _menu && (_menu->isPopupMenu()
+		? config.menuHighlight
+		: config.rowHighlight);
 }
 
 float64 ItemBase::selectionHighlightOpacity() const {
@@ -290,33 +204,21 @@ void ItemBase::paintPopupBackground(
 	const auto opacity = (selected && isEnabled())
 		? (isSelected() ? selectionHighlightOpacity() : 1.)
 		: 0.;
-	if (opacity <= 0. || bounds.isEmpty()) {
-		return;
-	}
-	const auto highlightRect = ExpressiveHighlightRect(bounds);
-	const auto radius = ExpressiveHighlightRadius(highlightRect);
-	const auto color = ExpressiveHighlightColor(st);
-	if (color.alpha() <= 0) {
-		return;
-	}
-	p.save();
-	{
-		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(Qt::NoPen);
-		p.setBrush(anim::with_alpha(color, opacity));
-		p.drawRoundedRect(highlightRect, radius, radius);
-	}
-	p.restore();
+	Opex::PaintHighlight(
+		p,
+		bounds,
+		st.itemBg->c,
+		st.itemBgOver->c,
+		Opex::HighlightAccent(st.itemFg->c, st.itemFgOver->c),
+		opacity);
 }
 
 std::optional<QColor> ItemBase::popupRippleColorOverride(
 		const style::Menu &st) const {
-	if (!isExpressivePopup() || !IsAttentionMenuStyle(st)) {
+	const auto accent = Opex::HighlightAccent(st.itemFg->c, st.itemFgOver->c);
+	if (!isExpressivePopup() || !accent.isValid()) {
 		return std::nullopt;
 	}
-	const auto accent = (st.itemFgOver->c.alpha() > 0)
-		? st.itemFgOver->c
-		: st.itemFg->c;
 	return anim::with_alpha(accent, 0.14);
 }
 
@@ -324,11 +226,7 @@ QImage ItemBase::prepareRippleMask() const {
 	if (!isExpressivePopup() || size().isEmpty()) {
 		return Ui::RippleAnimation::RectMask(size());
 	}
-	const auto highlightRect = ExpressiveHighlightRect(rect());
-	const auto radius = ExpressiveHighlightRadius(highlightRect);
-	return Ui::RippleAnimation::MaskByDrawer(size(), false, [&](QPainter &p) {
-		p.drawRoundedRect(highlightRect, radius, radius);
-	});
+	return Opex::HighlightRippleMask(size());
 }
 
 void ItemBase::enableMouseSelecting() {
