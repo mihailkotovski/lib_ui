@@ -45,8 +45,6 @@ PRIVATE
     opex/opex_input_animator.h
     opex/opex_popup_frost.cpp
     opex/opex_popup_frost.h
-    opex/opex_scroll_bar.cpp
-    opex/opex_scroll_bar.h
     opex/opex_text_animation_config.cpp
     opex/opex_text_animation_config.h
 

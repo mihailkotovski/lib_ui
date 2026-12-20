@@ -12,9 +12,6 @@
 #include "base/qt/qt_common_adapters.h"
 #include "base/debug_log.h"
 
-// OpexGram includes
-#include "opex/opex_scroll_bar.h"
-
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QApplication>
 #include <QtGui/QGuiApplication>
@@ -87,26 +84,11 @@ ScrollBar::ScrollBar(
 : RpWidget(parent)
 , _st(st)
 , _vertical(vert)
-, _hiding(Opex::ScrollBar::HideDelay(*_st) != 0)
+, _hiding(_st->hiding != 0)
 , _connected(vert ? parent->verticalScrollBar() : parent->horizontalScrollBar())
 , _scrollMax(_connected->maximum())
-, _hideIn(Opex::ScrollBar::HideDelay(*_st))
 , _hideTimer([=] { hideTimer(); }) {
 	recountSize();
-	Opex::ExpressiveUiConfigChanges(
-	) | rpl::on_next([=] {
-		_hideIn = Opex::ScrollBar::HideDelay(*_st);
-		if (!_st->hiding) {
-			_hideTimer.cancel();
-			if (_hideIn) {
-				hideTimeout(_hideIn);
-			} else {
-				_hiding = false;
-				_a_opacity.stop();
-			}
-		}
-		update();
-	}, lifetime());
 
 	connect(_connected, &QAbstractSlider::valueChanged, [=] {
 		area()->scrolled();
@@ -301,7 +283,7 @@ void ScrollBar::setMoving(bool moving) {
 		if (wasOver != nowOver) {
 			_a_over.start([this] { update(); }, nowOver ? 0. : 1., nowOver ? 1. : 0., _st->duration);
 		}
-		if (!nowOver && Opex::ScrollBar::HideDelay(*_st) && !_hiding) {
+		if (!nowOver && _st->hiding && !_hiding) {
 			_hideTimer.callOnce(_hideIn);
 		}
 	}
@@ -316,11 +298,6 @@ void ScrollBar::paintEvent(QPaintEvent *e) {
 	if (opacity == 0.) return;
 
 	QPainter p(this);
-	if (Opex::ScrollBar::Enabled()) {
-		const auto over = _a_over.value((_over || _moving) ? 1. : 0.);
-		Opex::ScrollBar::Paint(p, *_st, _bar, _vertical, over, opacity);
-		return;
-	}
 	auto deltal = _vertical ? _st->deltax : 0, deltar = _vertical ? _st->deltax : 0;
 	auto deltat = _vertical ? 0 : _st->deltax, deltab = _vertical ? 0 : _st->deltax;
 	p.setPen(Qt::NoPen);
@@ -349,11 +326,9 @@ void ScrollBar::hideTimeout(crl::time dt) {
 		_hiding = false;
 		_a_opacity.start([this] { update(); }, 0., 1., _st->duration);
 	}
-	if (dt > 0) {
-		_hideIn = dt;
-	}
-	if (!_moving && (!dt || !_over || !Opex::ScrollBar::Enabled())) {
-		_hideTimer.callOnce(dt);
+	_hideIn = dt;
+	if (!_moving) {
+		_hideTimer.callOnce(_hideIn);
 	}
 }
 
@@ -369,13 +344,13 @@ void ScrollBar::leaveEventHook(QEvent *e) {
 	}
 	setOver(false);
 	setOverBar(false);
-	if (Opex::ScrollBar::HideDelay(*_st) && !_hiding) {
+	if (_st->hiding && !_hiding) {
 		_hideTimer.callOnce(_hideIn);
 	}
 }
 
 void ScrollBar::mouseMoveEvent(QMouseEvent *e) {
-	setOverBar(Opex::ScrollBar::Contains(_bar, _vertical, e->pos()));
+	setOverBar(_bar.contains(e->pos()));
 	if (_moving) {
 		int delta = 0, barDelta = _vertical ? (area()->height() - _bar.height()) : (area()->width() - _bar.width());
 		if (barDelta > 0) {
@@ -392,7 +367,7 @@ void ScrollBar::mousePressEvent(QMouseEvent *e) {
 	_dragStart = e->globalPos();
 	area()->setMovingByScrollBar(true);
 	setMoving(true);
-	if (Opex::ScrollBar::Contains(_bar, _vertical, e->pos())) {
+	if (_overbar) {
 		_startFrom = _connected->value();
 	} else {
 		int32 val = _vertical ? e->pos().y() : e->pos().x(), div = _vertical ? height() : width();
@@ -497,8 +472,8 @@ void ScrollArea::scrolled() {
 			horizontalScrollBar()->setValue(_horizontalValue);
 		} else {
 			_horizontalValue = horizontalValue;
-			if (const auto delay = Opex::ScrollBar::HideDelay(_st)) {
-				_horizontalBar->hideTimeout(delay);
+			if (_st.hiding) {
+				_horizontalBar->hideTimeout(_st.hiding);
 			}
 			em = true;
 		}
@@ -508,8 +483,8 @@ void ScrollArea::scrolled() {
 			verticalScrollBar()->setValue(_verticalValue);
 		} else {
 			_verticalValue = verticalValue;
-			if (const auto delay = Opex::ScrollBar::HideDelay(_st)) {
-				_verticalBar->hideTimeout(delay);
+			if (_st.hiding) {
+				_verticalBar->hideTimeout(_st.hiding);
 			}
 			em = true;
 			_scrollTopUpdated.fire_copy(_verticalValue);
@@ -803,7 +778,7 @@ void ScrollArea::touchScrollUpdated(const QPoint &screenPos) {
 
 void ScrollArea::disableScroll(bool dis) {
 	_disabled = dis;
-	if (_disabled && Opex::ScrollBar::HideDelay(_st)) {
+	if (_disabled && _st.hiding) {
 		_horizontalBar->hideTimeout(0);
 		_verticalBar->hideTimeout(0);
 	}
@@ -872,15 +847,15 @@ void ScrollArea::keyPressEvent(QKeyEvent *e) {
 
 void ScrollArea::enterEventHook(QEnterEvent *e) {
 	if (_disabled) return;
-	if (const auto delay = Opex::ScrollBar::HideDelay(_st)) {
-		_horizontalBar->hideTimeout(delay);
-		_verticalBar->hideTimeout(delay);
+	if (_st.hiding) {
+		_horizontalBar->hideTimeout(_st.hiding);
+		_verticalBar->hideTimeout(_st.hiding);
 	}
 	return QScrollArea::enterEvent(e);
 }
 
 void ScrollArea::leaveEventHook(QEvent *e) {
-	if (Opex::ScrollBar::HideDelay(_st)) {
+	if (_st.hiding) {
 		_horizontalBar->hideTimeout(0);
 		_verticalBar->hideTimeout(0);
 	}

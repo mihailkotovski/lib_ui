@@ -12,9 +12,6 @@
 #include "base/qt/qt_common_adapters.h"
 #include "styles/style_widgets.h"
 
-// OpexGram includes
-#include "opex/opex_scroll_bar.h"
-
 #include <QtGui/QWindow>
 #include <QtCore/QtMath>
 #include <QtWidgets/QApplication>
@@ -87,17 +84,9 @@ ElasticScrollBar::ElasticScrollBar(
 : RpWidget(parent)
 , _st(st)
 , _hideTimer([=] { toggle(false); })
-, _shown(!Opex::ScrollBar::HideDelay(_st))
+, _shown(!_st.hiding)
 , _vertical(orientation == Qt::Vertical) {
 	setAttribute(Qt::WA_NoMousePropagation);
-	Opex::ExpressiveUiConfigChanges(
-	) | rpl::on_next([=] {
-		if (!_st.hiding) {
-			_hideTimer.cancel();
-			toggle(true);
-		}
-		update();
-	}, lifetime());
 }
 
 void ElasticScrollBar::refreshGeometry() {
@@ -161,8 +150,8 @@ void ElasticScrollBar::toggle(bool shown, anim::type animated) {
 	if (instant) {
 		_shownAnimation.stop();
 	}
-	if (const auto delay = Opex::ScrollBar::HideDelay(_st); _shown && delay) {
-		_hideTimer.callOnce(delay);
+	if (_shown && _st.hiding) {
+		_hideTimer.callOnce(_st.hiding);
 	}
 	if (changed && !instant) {
 		_shownAnimation.start(
@@ -256,10 +245,6 @@ void ElasticScrollBar::paintEvent(QPaintEvent *e) {
 		return;
 	}
 	QPainter p(this);
-	if (Opex::ScrollBar::Enabled()) {
-		Opex::ScrollBar::Paint(p, _st, _bar, _vertical, over, shown);
-		return;
-	}
 	p.setPen(Qt::NoPen);
 	auto bg = anim::color(_st.bg, _st.bgOver, over);
 	bg.setAlpha(anim::interpolate(0, bg.alpha(), shown));
@@ -292,8 +277,8 @@ void ElasticScrollBar::leaveEventHook(QEvent *e) {
 	}
 	toggleOver(false);
 	toggleOverBar(false);
-	if (const auto delay = Opex::ScrollBar::HideDelay(_st); _shown && delay) {
-		_hideTimer.callOnce(delay);
+	if (_st.hiding && _shown) {
+		_hideTimer.callOnce(_st.hiding);
 	}
 }
 
@@ -308,7 +293,7 @@ int ElasticScrollBar::scaleToBar(int change) const {
 }
 
 void ElasticScrollBar::mouseMoveEvent(QMouseEvent *e) {
-	toggleOverBar(Opex::ScrollBar::Contains(_bar, _vertical, e->pos()));
+	toggleOverBar(_bar.contains(e->pos()));
 	if (_dragging && !_bar.isEmpty()) {
 		const auto position = e->globalPos();
 		const auto delta = position - _dragPosition;
@@ -352,7 +337,7 @@ void ElasticScrollBar::mousePressEvent(QMouseEvent *e) {
 	toggleDragging(true);
 	_dragPosition = e->globalPos();
 	_dragOverscrollAccumulated = 0;
-	if (!Opex::ScrollBar::Contains(_bar, _vertical, e->pos())) {
+	if (!_overBar) {
 		const auto start = _vertical ? _area.y() : _area.x();
 		const auto full = _vertical ? _area.height() : _area.width();
 		const auto bar = _vertical ? _bar.height() : _bar.width();
@@ -1362,7 +1347,7 @@ void ElasticScroll::touchScrollFinish(bool cancelled) {
 
 void ElasticScroll::disableScroll(bool dis) {
 	_disabled = dis;
-	if (_disabled && Opex::ScrollBar::HideDelay(_st)) {
+	if (_disabled && _st.hiding) {
 		_bar->toggle(false);
 	}
 }
