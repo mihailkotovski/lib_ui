@@ -1712,6 +1712,7 @@ private:
 	}
 	std::unique_ptr<Opex::TextEditAnimator> _animator;
 	bool _suppressTextAnimation = false;
+	int _animationInsertionPosition = -1;
 	friend class InputField;
 
 };
@@ -4142,6 +4143,9 @@ void InputField::documentContentsChanged(
 		ensureCursorVisible();
 	}
 
+	_inner->_animationInsertionPosition = (publish && !charsRemoved && charsAdded > 0)
+		? position
+		: -1;
 	handleContentsChanged();
 	if (publish) {
 		_documentContentsChanges.fire({ position, charsRemoved, charsAdded });
@@ -4219,6 +4223,7 @@ void InputField::chopByMaxLength(int insertPosition, int insertLength) {
 }
 
 void InputField::handleContentsChanged() {
+	const auto animationInsertion = std::exchange(_inner->_animationInsertionPosition, -1);
 	setErrorShown(false);
 	if (!_committingMarkdownReplacement) {
 		_reverseMarkdownReplacement = false;
@@ -4254,7 +4259,9 @@ void InputField::handleContentsChanged() {
 		}
 	}
 	if (_inner->_animator) {
-		_inner->_animator->onDocumentChanged(_inner->_suppressTextAnimation);
+		_inner->_animator->onDocumentChanged(
+			_inner->_suppressTextAnimation,
+			animationInsertion);
 	}
 	Integration::Instance().textActionsUpdated();
 }

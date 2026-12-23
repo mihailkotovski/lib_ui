@@ -254,7 +254,7 @@ public:
 	explicit TextEditAnimator(not_null<QTextEdit*> edit);
 	~TextEditAnimator();
 
-	void onDocumentChanged(bool suppressAnimation);
+	void onDocumentChanged(bool suppressAnimation, int insertionPosition);
 	void onCursorMoved();
 	void onFocusChanged(bool focused);
 	void onScrollChanged();
@@ -331,7 +331,7 @@ public:
 	void onFocusChanged(bool focused);
 	void onPaletteChanged();
 
-	[[nodiscard]] bool wantsCustomPaint(bool hasPreedit) const;
+	[[nodiscard]] bool wantsCustomPaint(bool hasPreedit);
 	void paint(QPainter &p, const QRect &clipRect, const QMargins &textMargins);
 
 	static LineEditAnimator *For(const QLineEdit *edit);

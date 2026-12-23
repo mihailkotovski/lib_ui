@@ -591,10 +591,12 @@ void PaintGhosts(
 			const auto alpha = Clamp01((1. - raw) * 2.);
 			if (alpha > 0.004 && !g.emojiPixmap.isNull()) {
 				if (!g.still) {
-					const auto sc = std::max(0.01, ApplyPop(config.easing, 1. - raw));
 					const auto center = g.rect.center();
 					p.translate(center);
-					p.scale(sc, sc);
+					if (config.scale) {
+						const auto sc = std::max(0.01, ApplyPop(config.easing, 1. - raw));
+						p.scale(sc, sc);
+					}
 					if (config.rotate) {
 						p.rotate(kRotateDegrees * raw);
 					}
@@ -751,22 +753,72 @@ struct TextDiff {
 	};
 }
 
-void DisambiguateDeletionDiff(
+void DisambiguateEdit(
 		const QString &oldText,
 		const QString &newText,
 		TextDiff &diff,
-		int cursorPos) {
-	if (diff.added != 0 || diff.removed <= 0) {
+		int cursorPos,
+		int insertionPosition = -1) {
+	if ((diff.added > 0) == (diff.removed > 0)) {
 		return;
 	}
-	if (cursorPos >= 0
-		&& cursorPos < diff.pos
-		&& cursorPos + diff.removed <= oldText.size()
-		&& cursorPos <= newText.size()
-		&& QStringView(oldText).mid(0, cursorPos) == QStringView(newText).mid(0, cursorPos)
-		&& QStringView(oldText).mid(cursorPos + diff.removed) == QStringView(newText).mid(cursorPos)) {
-		diff.pos = cursorPos;
+	const auto candidate = (diff.added && insertionPosition >= 0)
+		? insertionPosition
+		: cursorPos - diff.added;
+	if (candidate < 0 || candidate >= diff.pos
+		|| candidate + diff.removed > oldText.size()
+		|| candidate + diff.added > newText.size()) {
+		return;
 	}
+	const auto oldView = QStringView(oldText);
+	const auto newView = QStringView(newText);
+	if (oldView.left(candidate) == newView.left(candidate)
+		&& oldView.mid(candidate + diff.removed) == newView.mid(candidate + diff.added)) {
+		diff.pos = candidate;
+	}
+}
+
+[[nodiscard]] bool NeedsNativeSelection(QStringView text) {
+	// Logical neighbors can occupy disjoint visual runs. Let Qt paint the
+	// selection for RTL content and explicit embeddings/isolates.
+	for (auto i = qsizetype(0); i < text.size(); ++i) {
+		const auto ch = text[i];
+		const auto u = (ch.isHighSurrogate() && i + 1 < text.size() && text[i + 1].isLowSurrogate())
+			? QChar::surrogateToUcs4(ch, text[++i])
+			: char32_t(ch.unicode());
+		switch (QChar::direction(u)) {
+		case QChar::DirR:
+		case QChar::DirAL:
+		case QChar::DirAN:
+		case QChar::DirRLE:
+		case QChar::DirRLO:
+		case QChar::DirLRE:
+		case QChar::DirLRO:
+		case QChar::DirLRI:
+		case QChar::DirRLI:
+		case QChar::DirFSI:
+		case QChar::DirPDI:
+		case QChar::DirPDF:
+			return true;
+		default:
+			break;
+		}
+	}
+	return false;
+}
+
+[[nodiscard]] bool NeedsNativeSelection(const QTextCursor &cursor) {
+	if (!cursor.hasSelection()) {
+		return false;
+	}
+	const auto end = cursor.selectionEnd();
+	for (auto block = cursor.document()->findBlock(cursor.selectionStart());
+			block.isValid() && block.position() < end; block = block.next()) {
+		if (NeedsNativeSelection(block.text())) {
+			return true;
+		}
+	}
+	return false;
 }
 
 [[nodiscard]] qreal ApproachSelection(
@@ -2758,99 +2810,163 @@ void TextEditAnimator::captureSnapshot() {
 	const auto defaultFont = _edit->font();
 	const auto defaultColor = _edit->palette().color(QPalette::Text);
 
-	for (auto block = doc->begin();
-		block.isValid() && int(_snapshot.size()) < kMaxSnapshotClusters;
-		block = block.next()) {
+	struct Row {
+		QTextBlock block;
+		QTextLine line;
+		QRectF blockRect;
+		qreal distance;
+	};
+	const auto cursor = _edit->textCursor();
+	const auto anchorY = yOffset + std::clamp(_edit->cursorRect().center().y(), 0, vp->height());
+	const auto xOffset = _edit->horizontalScrollBar()->value();
+	auto rows = std::vector<Row>();
+	for (auto block = doc->begin(); block.isValid(); block = block.next()) {
 		const auto blockRect = docLayout->blockBoundingRect(block);
 		if (blockRect.bottom() < minY) {
 			continue;
-		}
-		if (blockRect.top() > maxY) {
+		} else if (blockRect.top() > maxY) {
 			break;
 		}
 		const auto layout = block.layout();
-		if (!layout || layout->lineCount() <= 0) {
-			continue;
-		}
-		const auto blockPos = block.position();
-		const auto blockText = block.text();
-		const auto blockLen = int(blockText.size());
-		if (blockLen <= 0) {
-			continue;
-		}
-		auto fragIt = block.begin();
-		auto finder = QTextBoundaryFinder(QTextBoundaryFinder::Grapheme, blockText);
-		auto posInBlock = 0;
-		while (posInBlock < blockLen && int(_snapshot.size()) < kMaxSnapshotClusters) {
-			finder.setPosition(posInBlock);
-			auto nextInBlock = int(finder.toNextBoundary());
-			if (nextInBlock <= posInBlock || nextInBlock > blockLen) {
-				nextInBlock = posInBlock + 1;
+		const auto count = layout ? layout->lineCount() : 0;
+		auto first = 0;
+		auto limit = count;
+		while (first < limit) {
+			const auto mid = first + (limit - first) / 2;
+			const auto line = layout->lineAt(mid);
+			if (blockRect.top() + line.y() + line.height() < minY) {
+				first = mid + 1;
+			} else {
+				limit = mid;
 			}
-			if (!IsBlankCluster(blockText, posInBlock, nextInBlock)) {
-				const auto absStart = blockPos + posInBlock;
-				const auto absEnd = blockPos + nextInBlock;
-				while (!fragIt.atEnd()) {
-					const auto f = fragIt.fragment();
-					if (f.isValid() && f.position() + f.length() > absStart) {
-						break;
-					}
-					++fragIt;
-				}
-				const auto charFmt = (!fragIt.atEnd() && fragIt.fragment().isValid())
-					? fragIt.fragment().charFormat()
-					: QTextCharFormat();
-				const auto line = layout->lineForTextPosition(posInBlock);
-				if (line.isValid()) {
-					const auto font = charFmt.font().resolve(defaultFont);
-					const auto fgBrush = charFmt.foreground();
-					const auto color = (fgBrush.style() != Qt::NoBrush)
-						? fgBrush.color()
-						: defaultColor;
-					const auto clusterText = blockText.mid(posInBlock, nextInBlock - posInBlock);
-					const auto isEmoji = (nextInBlock - posInBlock == 1)
-						&& (blockText.at(posInBlock) == QChar::ObjectReplacementCharacter);
-					auto emojiPixmap = QPixmap();
-					if (isEmoji && charFmt.isImageFormat()) {
-						const auto res = doc->resource(
-							QTextDocument::ImageResource,
-							QUrl(charFmt.toImageFormat().name()));
-						if (res.canConvert<QPixmap>()) {
-							emojiPixmap = res.value<QPixmap>();
-						}
-					}
-					const auto x0 = line.cursorToX(posInBlock);
-					const auto lineEnd = line.textStart() + line.textLength();
-					auto x1 = (nextInBlock <= lineEnd) ? line.cursorToX(nextInBlock) : x0;
-					if (std::abs(x1 - x0) < 0.1) {
-						const auto adv = QFontMetricsF(font).horizontalAdvance(clusterText);
-						x1 = x0 + std::max(adv, qreal(1.));
-					}
-					const auto left = blockRect.left() + std::min(x0, x1);
-					const auto right = blockRect.left() + std::max(x0, x1);
-					const auto top = blockRect.top() + line.y();
-					const auto height = std::max(qreal(1.), line.height());
-					const auto px = font.pixelSize();
-					const auto fontSize = (px > 0)
-						? qreal(px)
-						: qreal(QFontMetricsF(font).height() * 0.75);
-					_snapshot.push_back(CapturedCluster{
-						.start = absStart,
-						.end = absEnd,
-						.text = clusterText,
-						.font = font,
-						.color = color,
-						.rect = QRectF(left, top, std::max(qreal(1.), right - left), height),
-						.baseline = top + line.ascent(),
-						.fontSize = fontSize,
-						.isEmoji = isEmoji,
-						.emojiPixmap = std::move(emojiPixmap),
-					});
-				}
+		}
+		for (auto i = first; i < count; ++i) {
+			const auto line = layout->lineAt(i);
+			const auto top = blockRect.top() + line.y();
+			const auto bottom = top + line.height();
+			if (bottom < minY) {
+				continue;
+			} else if (top > maxY) {
+				break;
 			}
-			posInBlock = nextInBlock;
+			const auto margin = (bottom < yOffset || top > yOffset + vp->height())
+				? qreal(vp->height()) + marginY
+				: 0.;
+			rows.push_back({ block, line, blockRect,
+				margin + std::abs((top + bottom) / 2. - anchorY) });
 		}
 	}
+	std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) {
+		return a.distance < b.distance;
+	});
+	auto lastBlock = QTextBlock();
+	auto blockText = QString();
+	auto finder = QTextBoundaryFinder();
+	for (const auto &row : rows) {
+		const auto &block = row.block;
+		const auto &line = row.line;
+		const auto &blockRect = row.blockRect;
+		const auto budget = kMaxSnapshotClusters - int(_snapshot.size());
+		if (budget <= 0) {
+			break;
+		}
+		const auto blockPos = block.position();
+		if (lastBlock != block) {
+			lastBlock = block;
+			blockText = block.text();
+			finder = QTextBoundaryFinder(QTextBoundaryFinder::Grapheme, blockText);
+		}
+		const auto start = line.textStart();
+		const auto end = std::min(int(blockText.size()), start + line.textLength());
+		auto ranges = std::vector<CharRange>();
+		finder.setPosition(start);
+		for (auto pos = start; pos < end;) {
+			const auto boundary = int(finder.toNextBoundary());
+			const auto next = (boundary > pos) ? std::min(boundary, end) : end;
+			const auto x0 = blockRect.left() + line.cursorToX(pos);
+			const auto x1 = blockRect.left() + line.cursorToX(next);
+			if (std::max(x0, x1) >= xOffset - marginY
+				&& std::min(x0, x1) <= xOffset + vp->width() + marginY
+				&& !IsBlankCluster(blockText, pos, next)) {
+				ranges.push_back({ pos, next });
+			}
+			pos = next;
+		}
+		auto first = 0;
+		const auto count = int(ranges.size());
+		if (count > budget) {
+			const auto anchor = (block == cursor.block())
+				? cursor.positionInBlock()
+				: line.xToCursor(xOffset + vp->width() / 2. - blockRect.left());
+			const auto it = std::lower_bound(ranges.begin(), ranges.end(), anchor,
+				[](const CharRange &range, int pos) { return range.start < pos; });
+			first = std::clamp(int(it - ranges.begin()) - budget / 2, 0, count - budget);
+		}
+		auto fragIt = block.begin();
+		for (auto i = first; i < first + std::min(budget, count); ++i) {
+			const auto posInBlock = ranges[i].start;
+			const auto nextInBlock = ranges[i].end;
+			const auto absStart = blockPos + posInBlock;
+			const auto absEnd = blockPos + nextInBlock;
+			while (!fragIt.atEnd()) {
+				const auto f = fragIt.fragment();
+				if (f.isValid() && f.position() + f.length() > absStart) {
+					break;
+				}
+				++fragIt;
+			}
+			const auto charFmt = (!fragIt.atEnd() && fragIt.fragment().isValid())
+				? fragIt.fragment().charFormat()
+				: QTextCharFormat();
+			const auto font = charFmt.font().resolve(defaultFont);
+			const auto fgBrush = charFmt.foreground();
+			const auto color = (fgBrush.style() != Qt::NoBrush)
+				? fgBrush.color()
+				: defaultColor;
+			const auto clusterText = blockText.mid(posInBlock, nextInBlock - posInBlock);
+			const auto isEmoji = (nextInBlock - posInBlock == 1)
+				&& (blockText.at(posInBlock) == QChar::ObjectReplacementCharacter);
+			auto emojiPixmap = QPixmap();
+			if (isEmoji && charFmt.isImageFormat()) {
+				const auto res = doc->resource(
+					QTextDocument::ImageResource,
+					QUrl(charFmt.toImageFormat().name()));
+				if (res.canConvert<QPixmap>()) {
+					emojiPixmap = res.value<QPixmap>();
+				}
+			}
+			const auto x0 = line.cursorToX(posInBlock);
+			const auto lineEnd = line.textStart() + line.textLength();
+			auto x1 = (nextInBlock <= lineEnd) ? line.cursorToX(nextInBlock) : x0;
+			if (std::abs(x1 - x0) < 0.1) {
+				const auto adv = QFontMetricsF(font).horizontalAdvance(clusterText);
+				x1 = x0 + std::max(adv, qreal(1.));
+			}
+			const auto left = blockRect.left() + std::min(x0, x1);
+			const auto right = blockRect.left() + std::max(x0, x1);
+			const auto top = blockRect.top() + line.y();
+			const auto height = std::max(qreal(1.), line.height());
+			const auto px = font.pixelSize();
+			const auto fontSize = (px > 0)
+				? qreal(px)
+				: qreal(QFontMetricsF(font).height() * 0.75);
+			_snapshot.push_back(CapturedCluster{
+				.start = absStart,
+				.end = absEnd,
+				.text = clusterText,
+				.font = font,
+				.color = color,
+				.rect = QRectF(left, top, std::max(qreal(1.), right - left), height),
+				.baseline = top + line.ascent(),
+				.fontSize = fontSize,
+				.isEmoji = isEmoji,
+				.emojiPixmap = std::move(emojiPixmap),
+			});
+		}
+	}
+	std::sort(_snapshot.begin(), _snapshot.end(), [](const auto &a, const auto &b) {
+		return a.start < b.start;
+	});
 	_snapshotRevision = doc->revision();
 	_snapshotViewportWidth = vp->width();
 	_snapshotDirty = false;
@@ -3235,7 +3351,7 @@ void TextEditAnimator::spawnGlyphs(
 	}
 }
 
-void TextEditAnimator::onDocumentChanged(bool suppressAnimation) {
+void TextEditAnimator::onDocumentChanged(bool suppressAnimation, int insertionPosition) {
 	const auto newText = _edit->document()->toPlainText();
 	const auto &config = GetTextAnimationConfig();
 	const auto active = config.enabled && isInScope(config);
@@ -3261,7 +3377,7 @@ void TextEditAnimator::onDocumentChanged(bool suppressAnimation) {
 	}
 	const auto oldText = _lastPlainText;
 	auto diff = ComputeTextDiff(oldText, newText);
-	DisambiguateDeletionDiff(oldText, newText, diff, _edit->textCursor().position());
+	DisambiguateEdit(oldText, newText, diff, _edit->textCursor().position(), insertionPosition);
 	_lastPlainText = newText;
 
 	shiftGlyphs(diff.pos, diff.removed, diff.added);
@@ -3493,11 +3609,13 @@ void TextEditAnimator::paintGlyphs(
 		p.save();
 
 		if (g.isEmoji && docLayout) {
-			const auto pop = std::max(0.01, ApplyPop(config.easing, t));
 			const auto alpha = Clamp01(t * 3.);
 			const auto center = g.rect.center();
 			p.translate(center);
-			p.scale(pop, pop);
+			if (config.scale) {
+				const auto pop = std::max(0.01, ApplyPop(config.easing, t));
+				p.scale(pop, pop);
+			}
 			if (config.rotate) {
 				p.rotate(kRotateDegrees * (1. - t));
 			}
@@ -3619,8 +3737,10 @@ void TextEditAnimator::paintOverlay(QPainter &p, const QRect &clipRect) {
 bool TextEditAnimator::handlePaint(QPaintEvent *e, bool hasPreedit) {
 	const auto &config = GetTextAnimationConfig();
 	const auto inScope = config.enabled && isInScope(config);
-	if (!inScope || hasPreedit || _edit->isReadOnly()) {
-		if (!inScope) {
+	const auto nativeSelection = inScope && config.liquidSelection
+		&& NeedsNativeSelection(_edit->textCursor());
+	if (!inScope || nativeSelection || hasPreedit || _edit->isReadOnly()) {
+		if (!inScope || nativeSelection) {
 			_glyphs.clear();
 			_ghosts.clear();
 			_particles.clear();
@@ -3894,6 +4014,18 @@ bool TextEditAnimator::handlePaint(QPaintEvent *e, bool hasPreedit) {
 			p.setClipRect(clipRect.intersected(ml.bandRect), Qt::IntersectClip);
 			p.setPen(defaultPenColor);
 			localLayout.draw(&p, QPointF(origin.x() + dx, origin.y() + line.y() + dy));
+			// This band was excluded from the document's native cursor pass.
+			if (ctx.cursorPosition >= 0 && cursor.block() == ml.block) {
+				const auto inBlock = cursor.positionInBlock();
+				const auto cursorLine = blockLayout->lineForTextPosition(inBlock);
+				if (cursorLine.isValid() && cursorLine.lineNumber() == ml.lineIndex) {
+					blockLayout->drawCursor(
+						&p,
+						origin - blockLayout->position(),
+						inBlock,
+						_edit->cursorWidth());
+				}
+			}
 			p.restore();
 		}
 	}
@@ -4477,7 +4609,7 @@ void LineEditAnimator::onTextEdited(
 		return;
 	}
 	auto diff = ComputeTextDiff(wasText, nowText);
-	DisambiguateDeletionDiff(wasText, nowText, diff, _edit->cursorPosition());
+	DisambiguateEdit(wasText, nowText, diff, _edit->cursorPosition());
 	shiftGlyphs(diff.pos, diff.removed, diff.added);
 
 	const auto now = crl::now();
@@ -4575,9 +4707,20 @@ void LineEditAnimator::onTextEdited(
 	}
 }
 
-bool LineEditAnimator::wantsCustomPaint(bool hasPreedit) const {
+bool LineEditAnimator::wantsCustomPaint(bool hasPreedit) {
 	const auto &config = GetTextAnimationConfig();
 	if (!config.enabled || !isInScope(config) || !isEligible(hasPreedit)) {
+		return false;
+	}
+	if (config.liquidSelection && _edit->hasSelectedText()
+		&& NeedsNativeSelection(_edit->displayText())) {
+		_glyphs.clear();
+		_ghosts.clear();
+		_particles.clear();
+		_selection.reset();
+		_caret.reset();
+		syncTimers(-1);
+		hideOverlay();
 		return false;
 	}
 	return config.cursorEnabled
