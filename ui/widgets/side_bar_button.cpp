@@ -18,6 +18,7 @@
 #include <cmath>
 
 // OpexGram includes
+#include "opex/opex_button_icon.h"
 #include "opex/opex_expressive_ui.h"
 
 namespace Ui {
@@ -440,7 +441,11 @@ void SideBarButton::paintEvent(QPaintEvent *e) {
 		const auto y = iconTop();
 		if (_iconCacheBadgeWidth || (_lock.locked && !_showText)) {
 			validateIconCache();
-			p.drawImage(x, y, _active ? _iconCacheActive : _iconCache);
+			auto &image = _active ? _iconCacheActive : _iconCache;
+			p.drawImage(x, y, image);
+			if (_iconAnimated) {
+				image = QImage();
+			}
 		} else {
 			paintIcon(p, QPoint(x, y), width());
 		}
@@ -538,14 +543,23 @@ int SideBarButton::iconTop() const {
 void SideBarButton::paintIcon(
 		QPainter &p,
 		QPoint position,
-		int outerWidth) const {
+		int outerWidth) {
 	const auto &icon = computeIcon();
 	const auto color = _active ? _st.textFgActive : _st.textFg;
 	const auto rect = style::rtlrect(
 		QRect(position, icon.size()),
 		outerWidth);
+	_iconAnimated = false;
 	if (!_iconPainter || !_iconPainter(p, rect, color->c)) {
-		icon.paint(p, position, outerWidth);
+		_iconAnimated = Opex::TryPaintButtonIcon(
+			this,
+			p,
+			icon,
+			position,
+			isOver());
+		if (!_iconAnimated) {
+			icon.paint(p, position, outerWidth);
+		}
 	}
 }
 
@@ -553,7 +567,7 @@ void SideBarButton::validateIconCache() {
 	Expects(_st.iconPosition.x() < 0);
 
 	auto &image = _active ? _iconCacheActive : _iconCache;
-	if (!image.isNull() && !_iconPainter) {
+	if (!image.isNull() && !_iconPainter && !isOver() && !isDown()) {
 		return;
 	}
 	const auto &icon = computeIcon();

@@ -65,7 +65,7 @@ private:
 	[[nodiscard]] const style::icon &computeIcon() const;
 	[[nodiscard]] int iconLeft() const;
 	[[nodiscard]] int iconTop() const;
-	void paintIcon(QPainter &p, QPoint position, int outerWidth) const;
+	void paintIcon(QPainter &p, QPoint position, int outerWidth);
 	void validateIconCache();
 	void validateLockIconCache();
 
@@ -77,6 +77,7 @@ private:
 	QImage _iconCache;
 	QImage _iconCacheActive;
 	int _iconCacheBadgeWidth = 0;
+	bool _iconAnimated = false;
 	bool _active = false;
 	bool _badgeMuted = false;
 	bool _showIcon = true;
