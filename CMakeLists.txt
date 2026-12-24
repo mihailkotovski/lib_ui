@@ -39,6 +39,7 @@ PRIVATE
     ayu/ayu_ui_settings.cpp
     ayu/ayu_ui_settings.h
 
+    opex/opex_button_icon.h
     opex/opex_expressive_ui.cpp
     opex/opex_expressive_ui.h
     opex/opex_input_animator.cpp

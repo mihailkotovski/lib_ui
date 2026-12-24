@@ -21,6 +21,7 @@
 #include <QtGui/QtEvents>
 
 // OpexGram includes
+#include "opex/opex_button_icon.h"
 #include "opex/opex_expressive_ui.h"
 
 #include <algorithm>
@@ -862,6 +863,10 @@ void IconButton::paintEvent(QPaintEvent *e) {
 	}
 	if (position.y() < 0) {
 		position.setY((height() - icon->height()) / 2);
+	}
+	if (Opex::TryPaintButtonIcon(this, p, *icon, position,
+			isOver(), _iconColorOverride.value_or(QColor()))) {
+		return;
 	}
 	if (_iconColorOverride) {
 		icon->paint(p, position, width(), *_iconColorOverride);

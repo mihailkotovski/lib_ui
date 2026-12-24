@@ -8,6 +8,10 @@
 
 #include "ui/widgets/labels.h"
 
+// OpexGram includes
+#include "opex/opex_button_icon.h"
+
+
 namespace Ui::Menu {
 
 MultilineAction::MultilineAction(
@@ -80,7 +84,10 @@ void MultilineAction::paintEvent(QPaintEvent *e) {
 		0,
 		rippleOverride ? &*rippleOverride : nullptr);
 	if (const auto icon = (selected ? _iconOver : _icon)) {
-		icon->paint(p, _st.itemIconPosition, width());
+		if (!Opex::TryPaintButtonIcon(
+				this, p, *icon, _st.itemIconPosition, selected)) {
+			icon->paint(p, _st.itemIconPosition, width());
+		}
 	}
 }
 

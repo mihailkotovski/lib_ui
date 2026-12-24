@@ -13,6 +13,10 @@
 #include <QAction>
 #include <QtGui/QtEvents>
 
+// OpexGram includes
+#include "opex/opex_button_icon.h"
+
+
 namespace Ui::Menu {
 namespace {
 
@@ -135,7 +139,10 @@ void Action::paint(QPainter &p) {
 			rippleOverride ? &*rippleOverride : nullptr);
 	}
 	if (const auto icon = (selected ? _iconOver : _icon)) {
-		icon->paint(p, _st.itemIconPosition, width());
+		if (!Opex::TryPaintButtonIcon(
+				this, p, *icon, _st.itemIconPosition, selected)) {
+			icon->paint(p, _st.itemIconPosition, width());
+		}
 	}
 	p.setPen(selected ? _st.itemFgOver : (enabled ? _st.itemFg : _st.itemFgDisabled));
 	paintText(p);
