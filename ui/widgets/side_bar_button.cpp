@@ -357,6 +357,10 @@ int SideBarButton::resizeGetHeight(int newWidth) {
 void SideBarButton::onStateChanged(State was, StateChangeSource source) {
 	RippleButton::onStateChanged(was, source);
 	const auto pressed = isDown();
+	if (Opex::PaintButtonIcon && !pressed && !isOver()) {
+		// Let the icon painter see the end of the hover even on a cache hit.
+		_iconCache = _iconCacheActive = QImage();
+	}
 	const auto wasPressed = !!(was & StateFlag::Down);
 	if (!_externalActiveIndicator || !_showIcon || wasPressed == pressed) {
 		return;
@@ -567,7 +571,9 @@ void SideBarButton::validateIconCache() {
 	Expects(_st.iconPosition.x() < 0);
 
 	auto &image = _active ? _iconCacheActive : _iconCache;
-	if (!image.isNull() && !_iconPainter && !isOver() && !isDown()) {
+	if (!image.isNull()
+		&& !_iconPainter
+		&& (!Opex::PaintButtonIcon || (!isOver() && !isDown()))) {
 		return;
 	}
 	const auto &icon = computeIcon();
