@@ -35,7 +35,7 @@
 namespace Opex {
 namespace {
 
-constexpr auto kMaxAnimatingGlyphs = 80;
+constexpr auto kMaxAnimatingGlyphs = 160;
 constexpr auto kMaxAnimatedPasteLength = 80;
 constexpr auto kMaxGhosts = 160;
 constexpr auto kMaxAnimatedDeletionLength = 160;
@@ -71,7 +71,17 @@ constexpr auto kSelectionBaseAlpha = 0.30;
 constexpr auto kSelectionSolidAlpha = 0.85;
 constexpr auto kSelectionInset = 0.1;
 constexpr auto kMaxBlurSigmaDip = 2.8;
-constexpr auto kSlideDistanceDip = 14.;
+constexpr auto kSlideDistanceDip = 7.;
+constexpr auto kWaveStepMs = crl::time(14);
+constexpr auto kWaveMaxMs = crl::time(420);
+constexpr auto kGhostDurationShare = 0.65;
+constexpr auto kFlowFollow = 0.26;
+constexpr auto kFlowSettle = 0.4;
+constexpr auto kFlowLiftDip = 5.;
+constexpr auto kRevealMs = crl::time(240);
+constexpr auto kRevealStepMs = crl::time(45);
+constexpr auto kRevealMaxDelayMs = crl::time(360);
+constexpr auto kWideCaretAlpha = 0.45;
 constexpr auto kRotateDegrees = -15.;
 constexpr auto kBlockCaretAlpha = 0.38;
 constexpr auto kPi = 3.14159265358979323846;
@@ -153,18 +163,252 @@ constexpr auto kMaxOutlineSampleCells = 24;
 	return result;
 }
 
+[[nodiscard]] bool PaintsOnDark() {
+	return st::windowBg->c.lightnessF() < 0.5;
+}
+
+enum SnowShape : int {
+	kSnowPowder = 0,
+	kSnowStar = 1,
+	kSnowFern = 2,
+	kSnowPlate = 3,
+};
+
+enum SakuraShape : int {
+	kSakuraFlake = 0,
+	kSakuraPetal = 1,
+	kSakuraFlower = 2,
+};
+
+// Unit petal: a narrow base at the bottom and a notched tip at the top.
 [[nodiscard]] const QPainterPath &SakuraPetalPath() {
 	static const auto path = [] {
 		auto p = QPainterPath();
-		p.moveTo(0., -0.5);
-		p.cubicTo(0.95, -0.58, 1.03, 0.02, 0.22, 0.42);
-		p.cubicTo(0.10, 0.49, 0.04, 0.52, 0., 0.56);
-		p.cubicTo(-0.04, 0.52, -0.10, 0.49, -0.22, 0.42);
-		p.cubicTo(-1.03, 0.02, -0.95, -0.58, 0., -0.5);
+		p.moveTo(0., 0.5);
+		p.cubicTo(-0.16, 0.34, -0.50, 0.12, -0.45, -0.18);
+		p.cubicTo(-0.41, -0.40, -0.23, -0.53, -0.11, -0.49);
+		p.quadTo(-0.04, -0.46, 0., -0.32);
+		p.quadTo(0.04, -0.46, 0.11, -0.49);
+		p.cubicTo(0.23, -0.53, 0.41, -0.40, 0.45, -0.18);
+		p.cubicTo(0.50, 0.12, 0.16, 0.34, 0., 0.5);
 		p.closeSubpath();
 		return p;
 	}();
 	return path;
+}
+
+// Unit-radius crystals, stroked by the caller.
+[[nodiscard]] const QPainterPath &SnowCrystalPath(int shape) {
+	static const auto make = [](
+			std::initializer_list<std::pair<qreal, qreal>> branches,
+			qreal plate) {
+		auto p = QPainterPath();
+		const auto at = [](qreal radius, qreal degrees) {
+			const auto angle = degrees * kPi / 180.;
+			return QPointF(std::cos(angle), std::sin(angle)) * radius;
+		};
+		for (auto arm = 0; arm < 6; ++arm) {
+			const auto angle = arm * 60. + 30.;
+			p.moveTo(at(plate, angle));
+			p.lineTo(at(1., angle));
+			for (const auto &[from, length] : branches) {
+				const auto root = at(from, angle);
+				p.moveTo(root + at(length, angle - 55.));
+				p.lineTo(root);
+				p.lineTo(root + at(length, angle + 55.));
+			}
+		}
+		if (plate > 0.) {
+			p.moveTo(at(plate, 30.));
+			for (auto arm = 1; arm < 6; ++arm) {
+				p.lineTo(at(plate, arm * 60. + 30.));
+			}
+			p.closeSubpath();
+		}
+		return p;
+	};
+	static const auto star = make({ { 0.58, 0.26 } }, 0.);
+	static const auto fern = make({ { 0.36, 0.30 }, { 0.66, 0.25 } }, 0.);
+	static const auto plate = make({ { 0.62, 0.30 } }, 0.30);
+	return (shape == kSnowFern) ? fern : (shape == kSnowPlate) ? plate : star;
+}
+
+[[nodiscard]] QColor SnowColor(qreal shade) {
+	// Pale flakes vanish on a light field, so there they turn icy blue.
+	return PaintsOnDark()
+		? MixColor(QColor(0xFF, 0xFF, 0xFF), QColor(0xB4, 0xDC, 0xFF), shade)
+		: MixColor(QColor(0x3E, 0x97, 0xDC), QColor(0x8C, 0xC8, 0xF2), shade);
+}
+
+void PaintSnowflake(
+		QPainter &p,
+		const DeletionParticle &pt,
+		qreal size,
+		float64 alpha) {
+	const auto color = SnowColor(pt.shade);
+	if (pt.shape == kSnowPowder) {
+		const auto radius = size * 0.5;
+		p.setPen(Qt::NoPen);
+		p.setBrush(WithAlphaF(color, alpha * 0.18));
+		p.drawEllipse(QPointF(pt.x, pt.y), radius * 1.9, radius * 1.9);
+		p.setBrush(WithAlphaF(color, alpha * 0.9));
+		p.drawEllipse(QPointF(pt.x, pt.y), radius, radius);
+		return;
+	}
+	const auto radius = std::max(qreal(1.), size * 0.5);
+	const auto stroke = std::max(0.85 * style::Scale() / 100., size * 0.075);
+	p.save();
+	p.translate(pt.x, pt.y);
+	p.rotate(pt.rotation);
+	p.scale(radius, radius * (0.45 + 0.55 * std::abs(std::cos(pt.flip))));
+	p.setPen(QPen(
+		WithAlphaF(color, alpha),
+		stroke / radius,
+		Qt::SolidLine,
+		Qt::RoundCap,
+		Qt::RoundJoin));
+	p.setBrush(Qt::NoBrush);
+	p.drawPath(SnowCrystalPath(pt.shape));
+	p.restore();
+}
+
+void PaintSakura(
+		QPainter &p,
+		const DeletionParticle &pt,
+		qreal size,
+		float64 alpha) {
+	const auto dark = PaintsOnDark();
+	const auto turn = std::cos(pt.flip);
+	const auto base = MixColor(
+		dark ? QColor(0xF2, 0x86, 0xAE) : QColor(0xE2, 0x5C, 0x8C),
+		dark ? QColor(0xFA, 0xA6, 0xC4) : QColor(0xF0, 0x82, 0xA8),
+		pt.shade);
+	const auto tip = MixColor(
+		dark ? QColor(0xFF, 0xE2, 0xEC) : QColor(0xFF, 0xB4, 0xCD),
+		dark ? QColor(0xFF, 0xD0, 0xE0) : QColor(0xFF, 0xCB, 0xDC),
+		pt.shade);
+	const auto petal = [&](qreal width, qreal height, qreal deepen) {
+		auto gradient = QLinearGradient(0., 0.5, 0., -0.5);
+		gradient.setColorAt(0., WithAlphaF(base, alpha));
+		gradient.setColorAt(
+			0.75,
+			WithAlphaF(MixColor(tip, base, deepen), alpha));
+		p.save();
+		p.scale(width, height);
+		p.setPen(Qt::NoPen);
+		p.setBrush(gradient);
+		p.drawPath(SakuraPetalPath());
+		p.restore();
+	};
+	p.save();
+	p.translate(pt.x, pt.y);
+	p.rotate(pt.rotation);
+	if (pt.shape == kSakuraFlower) {
+		p.scale(1., 0.6 + 0.4 * std::abs(turn));
+		const auto length = size * 0.5;
+		for (auto i = 0; i < 5; ++i) {
+			p.save();
+			p.rotate(i * 72.);
+			p.translate(0., -length * 0.5);
+			petal(length * 0.92, length, 0.);
+			p.restore();
+		}
+		p.setPen(Qt::NoPen);
+		p.setBrush(WithAlphaF(QColor(0xFF, 0xD8, 0x7A), alpha));
+		p.drawEllipse(QPointF(), size * 0.075, size * 0.075);
+	} else {
+		// The petal shows its darker underside for half of each tumble.
+		petal(
+			size * 0.86 * (0.26 + 0.74 * std::abs(turn)),
+			size,
+			(turn < 0.) ? 0.38 : 0.);
+	}
+	p.restore();
+}
+
+void PaintParticle(QPainter &p, const DeletionParticle &pt, float64 alpha) {
+	switch (static_cast<ParticleStyle>(pt.style)) {
+	case ParticleStyle::Snow:
+	case ParticleStyle::Sakura: {
+		const auto grown = 1. - std::pow(1. - Clamp01(pt.time / 9.), 3.);
+		const auto size = pt.size
+			* (0.35 + 0.65 * grown)
+			* (0.72 + 0.28 * SmoothStep(pt.life * 2.));
+		if (pt.style == int(ParticleStyle::Snow)) {
+			PaintSnowflake(p, pt, size, alpha);
+		} else {
+			PaintSakura(p, pt, size, alpha);
+		}
+		break;
+	}
+	case ParticleStyle::Letters:
+	case ParticleStyle::Fall: {
+		const auto size = std::max(qreal(4.), pt.size);
+		const auto shrink = (pt.style == int(ParticleStyle::Fall))
+			? 1.
+			: (0.55 + 0.45 * pt.life);
+		auto font = pt.font;
+		font.setPixelSize(std::max(4, int(std::lround(size))));
+		const auto adv = QFontMetricsF(font).horizontalAdvance(pt.text);
+		p.save();
+		p.setRenderHint(QPainter::TextAntialiasing, true);
+		p.translate(pt.x, pt.y);
+		p.rotate(pt.rotation);
+		p.scale(shrink, shrink);
+		p.setFont(font);
+		p.setPen(WithAlphaF(pt.color, alpha));
+		p.drawText(QPointF(-adv * 0.5, size * 0.35), pt.text);
+		p.restore();
+		break;
+	}
+	case ParticleStyle::Dust:
+	default: {
+		const auto flickerMul = (pt.flicker <= 0.)
+			? 1.
+			: (0.80 + 0.20 * std::sin(pt.time * pt.flicker + pt.flickerPhase));
+		const auto a = alpha * flickerMul;
+		const auto radius = std::max(
+			qreal(0.8),
+			pt.size * (0.50 + 0.40 * (1. - pt.life)) * 0.5);
+		p.setPen(Qt::NoPen);
+		p.setBrush(WithAlphaF(LightenColor(pt.color, 0.30), a * 0.32));
+		p.drawEllipse(QPointF(pt.x, pt.y), radius * 2.0, radius * 2.0);
+		p.setBrush(WithAlphaF(pt.color, a * 0.88));
+		p.drawEllipse(QPointF(pt.x, pt.y), radius, radius);
+		if (pt.life > 0.5) {
+			p.setBrush(WithAlphaF(LightenColor(pt.color, 0.70), a * (pt.life - 0.5) * 1.7));
+			p.drawEllipse(QPointF(pt.x, pt.y), radius * 0.45, radius * 0.45);
+		}
+		break;
+	}
+	}
+}
+
+struct ParticleMix {
+	qreal main = 1.;
+	qreal fine = 0.;
+};
+
+// Large shapes stay sparse and the fine ones keep the text dissolving.
+[[nodiscard]] ParticleMix ComputeParticleMix(int style, int amount, bool sweep) {
+	const auto count = qreal(std::max(1, amount));
+	switch (static_cast<ParticleStyle>(style)) {
+	case ParticleStyle::Snow:
+		return sweep
+			? ParticleMix{ count * 0.24, count * 0.8 }
+			: ParticleMix{ count * 0.5, count };
+	case ParticleStyle::Sakura:
+		return sweep
+			? ParticleMix{ count * 0.24, count * 0.28 }
+			: ParticleMix{ count * 0.5, count * 0.4 };
+	case ParticleStyle::Letters:
+		return { count * (sweep ? 0.4 : 0.6), 0. };
+	case ParticleStyle::Fall:
+		return { 1., 0. };
+	case ParticleStyle::Dust:
+	default:
+		return { sweep ? std::min(count * 3., 24.) : count, 0. };
+	}
 }
 
 [[nodiscard]] float64 BounceOut(float64 t) {
@@ -397,6 +641,30 @@ template <typename Glyph>
 	return glyph.blurredImage;
 }
 
+[[nodiscard]] crl::time GhostDuration(const TextAnimationConfig &config) {
+	return std::max(
+		crl::time(1),
+		crl::time(std::lround(config.durationMs * kGhostDurationShare)));
+}
+
+// Leaving starts at once and never waits for the appearance curve.
+[[nodiscard]] float64 GhostShown(
+		const GhostGlyph &ghost,
+		const TextAnimationConfig &config,
+		crl::time now) {
+	const auto left = 1. - Clamp01(
+		float64(now - ghost.startTime) / float64(GhostDuration(config)));
+	return left * left;
+}
+
+[[nodiscard]] crl::time WaveDelay(int index, int count) {
+	if (count < kSweepFromChars) {
+		return 0;
+	}
+	const auto total = std::min(kWaveMaxMs, count * kWaveStepMs);
+	return total * index / count;
+}
+
 struct CharRange {
 	int start = 0;
 	int end = 0;
@@ -483,7 +751,6 @@ struct CharRange {
 	if (ghosts.empty()) {
 		return QRect();
 	}
-	const auto duration = float64(std::max(1, config.durationMs));
 	const auto slideDist = config.slide
 		? style::ConvertScaleExact(kSlideDistanceDip)
 		: 0.;
@@ -500,18 +767,12 @@ struct CharRange {
 			const auto pad = std::max(qreal(4.), g.fontSize * 0.25) + 4.;
 			r = r.adjusted(-pad, -pad, pad, pad);
 		} else if (g.isEmoji) {
-			const auto raw = Clamp01(float64(now - g.startTime) / duration);
-			const auto pop = g.still
-				? 1.0
-				: std::max(1.0, ApplyPop(config.easing, 1. - raw));
-			const auto pad = std::max(r.width(), r.height()) * (pop - 1.) * 0.6 + extraTransform;
+			const auto pad = extraTransform;
 			r = r.adjusted(-pad, -pad, pad, pad);
 		} else {
-			const auto raw = Clamp01(float64(now - g.startTime) / duration);
-			const auto progress = ApplyEasing(config.easing, 1. - raw);
-			const auto shown = Clamp01(progress);
+			const auto shown = GhostShown(g, config, now);
 			if (!g.still && slideDist != 0.) {
-				r.translate(0., -slideDist * (1. - progress));
+				r.translate(0., -slideDist * (1. - shown));
 			}
 			const auto blurReach = (config.blur && shown < 1.)
 				? (std::ceil((1. - shown) * kMaxBlurSigmaDip * 2.5 * scaleFactor) + 6.)
@@ -536,7 +797,6 @@ void PaintGhosts(
 	if (ghosts.empty()) {
 		return;
 	}
-	const auto duration = float64(std::max(1, config.durationMs));
 	const auto slideDist = config.slide
 		? style::ConvertScaleExact(kSlideDistanceDip)
 		: 0.;
@@ -555,24 +815,28 @@ void PaintGhosts(
 				continue;
 			}
 			const auto soft = std::max(qreal(2.), g.fontSize * 0.22);
-			const auto edge = g.rect.left() - soft + (g.rect.width() + soft * 2.) * wiped;
-			const auto right = g.rect.right() + soft;
+			const auto passed = (g.rect.width() + soft * 2.) * wiped;
+			const auto edge = g.wipeBack
+				? (g.rect.right() + soft - passed)
+				: (g.rect.left() - soft + passed);
+			const auto from = g.wipeBack ? (g.rect.left() - soft) : edge;
+			const auto till = g.wipeBack ? edge : (g.rect.right() + soft);
 			if (g.isEmoji) {
-				if (!g.emojiPixmap.isNull() && right > edge) {
+				if (!g.emojiPixmap.isNull() && till > from) {
 					p.setClipRect(
-						QRectF(edge, g.rect.top(), right - edge, g.rect.height()),
+						QRectF(from, g.rect.top(), till - from, g.rect.height()),
 						Qt::IntersectClip);
 					p.setRenderHint(QPainter::SmoothPixmapTransform, true);
 					p.drawPixmap(g.rect, g.emojiPixmap, QRectF(g.emojiPixmap.rect()));
 				}
-			} else if (!g.text.isEmpty() && right > edge - soft) {
+			} else if (!g.text.isEmpty() && till + soft > from) {
 				p.setClipRect(
-					QRectF(edge - soft, g.rect.top() - 2., right - (edge - soft), g.rect.height() + 4.),
+					QRectF(from - soft, g.rect.top() - 2., till - from + soft * 2., g.rect.height() + 4.),
 					Qt::IntersectClip);
 				auto grad = QLinearGradient(edge - soft, 0., edge + soft, 0.);
 				grad.setSpread(QGradient::PadSpread);
-				grad.setColorAt(0., WithAlphaF(g.color, 0.));
-				grad.setColorAt(1., g.color);
+				grad.setColorAt(g.wipeBack ? 1. : 0., WithAlphaF(g.color, 0.));
+				grad.setColorAt(g.wipeBack ? 0. : 1., g.color);
 				p.setRenderHint(QPainter::TextAntialiasing, true);
 				p.setFont(g.font);
 				p.setPen(QPen(QBrush(grad), 0.));
@@ -582,23 +846,23 @@ void PaintGhosts(
 			continue;
 		}
 
-		const auto raw = Clamp01(float64(now - g.startTime) / duration);
-		if (raw >= 1.) {
+		const auto shown = GhostShown(g, config, now);
+		if (shown <= 0.) {
 			p.restore();
 			continue;
 		}
 		if (g.isEmoji) {
-			const auto alpha = Clamp01((1. - raw) * 2.);
+			const auto alpha = Clamp01(shown * 1.4);
 			if (alpha > 0.004 && !g.emojiPixmap.isNull()) {
 				if (!g.still) {
 					const auto center = g.rect.center();
 					p.translate(center);
 					if (config.scale) {
-						const auto sc = std::max(0.01, ApplyPop(config.easing, 1. - raw));
+						const auto sc = std::max(0.01, shown);
 						p.scale(sc, sc);
 					}
 					if (config.rotate) {
-						p.rotate(kRotateDegrees * raw);
+						p.rotate(kRotateDegrees * (1. - shown));
 					}
 					p.translate(-center);
 				}
@@ -610,22 +874,20 @@ void PaintGhosts(
 			continue;
 		}
 
-		const auto fade = 1. - raw;
-		const auto progress = ApplyEasing(config.easing, fade);
-		const auto shown = Clamp01(progress);
+		const auto fade = Clamp01(shown * 1.15);
 		if (!g.still) {
 			if (slideDist != 0.) {
-				p.translate(0., -slideDist * (1. - progress));
+				p.translate(0., -slideDist * (1. - shown));
 			}
 			if (config.scale || config.rotate) {
 				const auto pivot = QPointF(g.rect.center().x(), g.baseline - g.fontSize / 3.);
 				p.translate(pivot);
 				if (config.scale) {
-					const auto sc = std::max(0.01, progress);
+					const auto sc = std::max(0.01, shown);
 					p.scale(sc, sc);
 				}
 				if (config.rotate) {
-					p.rotate(kRotateDegrees * (1. - progress));
+					p.rotate(kRotateDegrees * (1. - shown));
 				}
 				p.translate(-pivot);
 			}
@@ -658,12 +920,57 @@ void PaintGhosts(
 	}
 }
 
+// The text sliding into the place of the deleted one.
+struct IncomingText {
+	QRectF row;
+	qreal from = 0.;
+	qreal to = 0.;
+	std::vector<QRectF> covered;
+};
+
+// Makes the deleted letters give way exactly under the incoming text.
+[[nodiscard]] bool YieldToIncoming(
+		GhostGlyph &cell,
+		const IncomingText &incoming,
+		const TextAnimationConfig &config,
+		crl::time now) {
+	const auto middle = cell.rect.center();
+	const auto gap = incoming.from - incoming.to;
+	if (gap > 1.
+		&& middle.y() > incoming.row.top()
+		&& middle.y() < incoming.row.bottom()
+		&& middle.x() < incoming.from) {
+		const auto reached = [&](qreal x) {
+			const auto part = std::clamp((x - incoming.to) / gap, 0.03, 1.);
+			return crl::time(std::lround(16.
+				* config.durationMs / 300.
+				* std::log(part) / std::log(1. - kFlowFollow)));
+		};
+		const auto start = reached(cell.rect.right());
+		cell.wipeBack = true;
+		cell.startTime = now + start;
+		cell.wipeDuration = std::max(
+			reached(cell.rect.left()) - start,
+			crl::time(16));
+		return true;
+	}
+	for (const auto &rect : incoming.covered) {
+		if (rect.intersects(cell.rect)) {
+			cell.startTime = now;
+			cell.wipeDuration = GhostDuration(config) / 2;
+			return true;
+		}
+	}
+	return false;
+}
+
 void SpawnDeletionEffects(
 		std::vector<GhostGlyph> &ghosts,
 		ParticleSystem &particles,
 		const TextAnimationConfig &config,
 		std::vector<GhostGlyph> &&cells,
 		const QRectF &particleBounds,
+		const IncomingText &incoming,
 		bool replaced,
 		crl::time now) {
 	if (cells.empty()) {
@@ -671,10 +978,18 @@ void SpawnDeletionEffects(
 	}
 	const auto scatter = config.particles;
 	const auto falling = scatter && (config.particleStyle == int(ParticleStyle::Fall));
-	const auto sweep = scatter
-		&& !replaced
+	const auto wide = !replaced
 		&& !falling
 		&& (int(cells.size()) >= kSweepFromChars);
+	auto yielded = std::vector<bool>(cells.size(), false);
+	auto yielding = false;
+	if (wide) {
+		for (auto i = 0; i != int(cells.size()); ++i) {
+			yielded[i] = YieldToIncoming(cells[i], incoming, config, now);
+			yielding = yielding || yielded[i];
+		}
+	}
+	const auto sweep = wide && (scatter || yielding);
 
 	if (sweep) {
 		auto minX = cells[0].rect.left();
@@ -684,10 +999,17 @@ void SpawnDeletionEffects(
 			maxX = std::max(maxX, c.rect.right());
 		}
 		const auto span = std::max(qreal(1.), maxX - minX);
+		// The rest must not outlive the text that already took its place.
 		const auto total = std::min(
 			kSweepMaxMs,
-			kSweepBaseMs + crl::time(cells.size()) * kSweepStepMs);
-		for (auto &c : cells) {
+			kSweepBaseMs + crl::time(cells.size()) * kSweepStepMs)
+			/ (yielding ? 2 : 1);
+		for (auto i = 0; i != int(cells.size()); ++i) {
+			auto &c = cells[i];
+			c.still = true;
+			if (yielded[i]) {
+				continue;
+			}
 			const auto delay = crl::time(std::lround(
 				float64(total) * (c.rect.left() - minX) / span));
 			c.startTime = now + delay;
@@ -695,7 +1017,6 @@ void SpawnDeletionEffects(
 				crl::time(1),
 				crl::time(std::lround(
 					float64(total) * std::max(qreal(1.), c.rect.width()) / span)));
-			c.still = true;
 		}
 	} else {
 		for (auto &c : cells) {
@@ -708,7 +1029,7 @@ void SpawnDeletionEffects(
 	if (scatter) {
 		particles.burst(config, cells, particleBounds, now);
 	}
-	if ((config.ghosts || sweep) && !falling) {
+	if ((config.ghosts || (scatter && sweep)) && !falling) {
 		for (auto &c : cells) {
 			if (int(ghosts.size()) >= kMaxGhosts) {
 				break;
@@ -1262,6 +1583,9 @@ void PaintLineEditGlyphs(
 			|| g.rect.left() >= metrics.contentRect.left() + metrics.contentRect.width()) {
 			continue;
 		}
+		if (now < g.startTime) {
+			continue;
+		}
 		const auto t = Clamp01(float64(now - g.startTime) / float64(duration));
 		const auto eased = ApplyEasing(config.easing, t);
 		const auto clamped = Clamp01(eased);
@@ -1284,7 +1608,7 @@ void PaintLineEditGlyphs(
 		}
 
 		if (config.blur && clamped < 1.) {
-			const auto blurAlpha = 1. - clamped;
+			const auto blurAlpha = (1. - clamped) * Clamp01(t * 8.);
 			if (blurAlpha > 0.015) {
 				EnsureTextGlyphImage(g, dpr);
 				if (!g.sharpImage.isNull()) {
@@ -1386,6 +1710,101 @@ private:
 	Fn<void()> _onSourceHidden;
 };
 
+float64 TextAnimationEase(int easing, float64 progress) {
+	return ApplyEasing(easing, progress);
+}
+
+QColor TextCaretRainbowColor(const QColor &base, float64 hue) {
+	return RainbowColor(base, crl::time(Clamp01(hue) * (kRainbowPeriodMs - 1)));
+}
+
+void PaintParticleSample(
+		QPainter &p,
+		int style,
+		const QRectF &rect,
+		const QFont &font,
+		const QColor &color) {
+	struct Item {
+		qreal x = 0.;
+		qreal y = 0.;
+		qreal size = 0.;
+		qreal rotation = 0.;
+		int shape = 0;
+		float64 alpha = 1.;
+	};
+	const auto items = [&]() -> std::vector<Item> {
+		switch (static_cast<ParticleStyle>(style)) {
+		case ParticleStyle::Snow:
+			return {
+				{ 0.34, 0.45, 0.56, 8., kSnowFern },
+				{ 0.70, 0.66, 0.40, 20., kSnowPlate },
+				{ 0.66, 0.22, 0.24, 0., kSnowStar, 0.8 },
+				{ 0.14, 0.20, 0.09, 0., kSnowPowder, 0.7 },
+				{ 0.48, 0.88, 0.10, 0., kSnowPowder, 0.8 },
+				{ 0.90, 0.36, 0.09, 0., kSnowPowder, 0.6 },
+				{ 0.12, 0.80, 0.08, 0., kSnowPowder, 0.6 },
+			};
+		case ParticleStyle::Sakura:
+			return {
+				{ 0.36, 0.44, 0.66, 10., kSakuraFlower },
+				{ 0.74, 0.27, 0.32, 60., kSakuraPetal },
+				{ 0.72, 0.74, 0.40, -35., kSakuraPetal },
+				{ 0.22, 0.88, 0.24, 110., kSakuraPetal, 0.8 },
+			};
+		case ParticleStyle::Letters:
+			return {
+				{ 0.20, 0.62, 0.40, -14., 0 },
+				{ 0.46, 0.34, 0.30, 24., 1, 0.8 },
+				{ 0.62, 0.72, 0.34, -32., 2, 0.7 },
+				{ 0.80, 0.34, 0.24, 40., 0, 0.45 },
+				{ 0.92, 0.66, 0.18, 12., 1, 0.3 },
+			};
+		case ParticleStyle::Fall:
+			return {
+				{ 0.18, 0.80, 0.42, 74., 0 },
+				{ 0.44, 0.82, 0.42, -28., 1 },
+				{ 0.66, 0.30, 0.42, 22., 2 },
+				{ 0.84, 0.78, 0.42, 158., 0 },
+			};
+		case ParticleStyle::Dust:
+		default: {
+			auto result = std::vector<Item>();
+			auto rng = std::mt19937(21);
+			auto roll = std::uniform_real_distribution<qreal>(0., 1.);
+			for (auto i = 0; i < 26; ++i) {
+				const auto x = std::pow(roll(rng), 1.3);
+				result.push_back({
+					.x = 0.04 + 0.92 * x,
+					.y = 0.5 + (roll(rng) - 0.5) * (0.35 + 0.6 * x),
+					.size = 0.07 + 0.09 * roll(rng),
+					.alpha = 1. - 0.65 * x,
+				});
+			}
+			return result;
+		}
+		}
+	}();
+	static const auto kLetters = QStringLiteral("aek");
+	p.save();
+	auto hq = PainterHighQualityEnabler(p);
+	for (const auto &item : items) {
+		auto pt = DeletionParticle();
+		pt.style = style;
+		pt.shape = item.shape;
+		pt.x = rect.left() + item.x * rect.width();
+		pt.y = rect.top() + item.y * rect.height();
+		pt.size = item.size * rect.height();
+		pt.rotation = item.rotation;
+		pt.time = 100.;
+		pt.shade = 0.3;
+		pt.color = color;
+		pt.font = font;
+		pt.text = kLetters.mid(item.shape % int(kLetters.size()), 1);
+		PaintParticle(p, pt, item.alpha);
+	}
+	p.restore();
+}
+
 ParticleSystem::ParticleSystem()
 : _rng(std::random_device{}()) {
 	_items.reserve(128);
@@ -1419,17 +1838,7 @@ void ParticleSystem::burst(
 	const auto vScale = kParticleVelocityScale * scaleFactor;
 	const auto sweep = (cells[0].wipeDuration > 0);
 	const auto room = kMaxParticles - int(_items.size());
-	const auto most = sweep
-		? std::min(config.particleAmount * 3, 24)
-		: std::max(1, config.particleAmount);
-	const auto per = std::max(1, std::min(most, room / int(cells.size())));
 	const auto canSampleOutline = (int(cells.size()) <= kMaxOutlineSampleCells);
-	static const QColor kSakuraPalette[4] = {
-		QColor(0xFF, 0xD7, 0xE4),
-		QColor(0xFF, 0xC2, 0xD6),
-		QColor(0xFF, 0xAE, 0xCB),
-		QColor(0xFB, 0x98, 0xBC),
-	};
 
 	auto sampledPts = std::vector<QPointF>();
 	sampledPts.reserve(24);
@@ -1449,8 +1858,21 @@ void ParticleSystem::burst(
 		}
 		const auto isFall = (effectiveStyle == int(ParticleStyle::Fall));
 		const auto base = std::max(qreal(1.), cell.fontSize);
+		const auto mix = ComputeParticleMix(
+			effectiveStyle,
+			config.particleAmount,
+			sweep);
+		const auto fit = std::min(
+			1.,
+			room / ((mix.main + mix.fine) * qreal(cells.size())));
+		const auto roll = [&](qreal count) {
+			return int(std::floor(count * fit + rand01()));
+		};
+		const auto mainCount = isFall
+			? 1
+			: std::max(roll(mix.main), sweep ? 0 : 1);
 		const auto budget = std::min(
-			isFall ? 1 : per,
+			mainCount + (isFall ? 0 : roll(mix.fine)),
 			kMaxParticles - int(_items.size()));
 		const auto width = std::max(qreal(1.), cell.rect.width());
 		const auto top = cell.baseline - base * 0.78;
@@ -1510,7 +1932,6 @@ void ParticleSystem::burst(
 			pt.life = 1.;
 			pt.time = 0.;
 			pt.rotation = rand01() * 360.;
-			pt.stretch = 1.;
 			pt.flicker = 0.;
 			pt.flickerPhase = rand01() * kTwoPi;
 			pt.wobblePhase = rand01() * kTwoPi;
@@ -1518,47 +1939,70 @@ void ParticleSystem::burst(
 			pt.turbulencePy = rand01() * kTwoPi;
 
 			switch (static_cast<ParticleStyle>(effectiveStyle)) {
-			case ParticleStyle::Snow:
-				pt.vx = randRange(-0.8, 0.8) * kParticleSpreadX * vScale;
-				pt.vy = randRange(-0.6, 0.25) * kParticleSpreadY * vScale;
-				pt.size = std::max(4.5 * scaleFactor, randRange(base * 0.32, base * 0.54));
-				pt.decay = randRange(0.007, 0.015);
-				pt.gravity = 0.014 * vScale;
-				pt.drag = 0.025;
-				pt.wind = randRange(0.004, 0.014) * vScale;
-				pt.wobble = randRange(0.45, 1.30) * vScale;
-				pt.wobbleSpeed = randRange(0.050, 0.090);
-				pt.spin = randRange(-2.5, 2.5);
-				pt.spinDamping = 0.998;
-				pt.turbulence = 0.012 * vScale;
-				pt.turbulenceFx = randRange(0.06, 0.14);
-				pt.turbulenceFy = randRange(0.05, 0.12);
+			case ParticleStyle::Snow: {
+				const auto roll = rand01();
+				const auto near = (j < mainCount) && (roll < 0.45);
+				pt.shape = (j >= mainCount)
+					? kSnowPowder
+					: !near
+					? kSnowStar
+					: (roll < 0.25)
+					? kSnowFern
+					: kSnowPlate;
+				pt.size = (pt.shape == kSnowPowder)
+					? std::max(1.3 * scaleFactor, base * randRange(0.10, 0.21))
+					: near
+					? base * randRange(0.72, 0.98)
+					: base * randRange(0.42, 0.62);
+				// Near flakes fall faster, which gives the flurry some depth.
+				pt.terminal = scaleFactor * ((pt.shape == kSnowPowder)
+					? randRange(0.16, 0.34)
+					: near
+					? randRange(0.52, 0.74)
+					: randRange(0.34, 0.50));
+				pt.vx = randRange(-0.9, 0.9) * scaleFactor;
+				pt.vy = -randRange(0.15, 1.35) * scaleFactor;
+				pt.wobble = randRange(0.20, 0.55) * scaleFactor;
+				pt.wobbleSpeed = randRange(0.030, 0.055);
+				pt.spin = randRange(-1.5, 1.5);
+				pt.flip = rand01() * kTwoPi;
+				pt.flipSpeed = randRange(0.020, 0.050);
+				pt.shade = rand01();
+				pt.decay = (pt.shape == kSnowPowder)
+					? randRange(0.011, 0.018)
+					: randRange(0.0080, 0.0125);
 				break;
+			}
 			case ParticleStyle::Sakura:
-				pt.color = kSakuraPalette[std::uniform_int_distribution<int>(0, 3)(_rng)];
-				pt.vx = (randRange(-0.9, 1.2) * kParticleSpreadX * 0.8
-					+ randRange(0.05, 0.30)) * vScale;
-				pt.vy = randRange(-1.0, 0.15) * kParticleSpreadY * 0.55 * vScale;
-				pt.size = std::max(4.5 * scaleFactor, randRange(base * 0.32, base * 0.50));
-				pt.decay = randRange(0.006, 0.013);
-				pt.gravity = 0.030 * vScale;
-				pt.drag = 0.030;
-				pt.wind = randRange(0.004, 0.014) * vScale;
-				pt.wobble = randRange(0.8, 1.8) * vScale;
-				pt.wobbleSpeed = randRange(0.045, 0.075);
-				pt.spin = randRange(-2.2, 2.2);
-				pt.spinDamping = 0.985;
-				pt.stretch = randRange(1.45, 2.0);
-				pt.turbulence = 0.008 * vScale;
-				pt.turbulenceFx = randRange(0.05, 0.12);
-				pt.turbulenceFy = randRange(0.04, 0.10);
+				pt.shape = (j >= mainCount)
+					? kSakuraFlake
+					: (rand01() < 0.14)
+					? kSakuraFlower
+					: kSakuraPetal;
+				pt.size = base * ((pt.shape == kSakuraFlake)
+					? randRange(0.26, 0.40)
+					: (pt.shape == kSakuraFlower)
+					? randRange(1.05, 1.30)
+					: randRange(0.56, 0.92));
+				pt.terminal = scaleFactor * ((pt.shape == kSakuraFlake)
+					? randRange(0.32, 0.48)
+					: randRange(0.46, 0.68));
+				pt.vx = randRange(-0.7, 1.1) * scaleFactor;
+				pt.vy = -randRange(0.25, 1.45) * scaleFactor;
+				pt.wobble = randRange(0.55, 1.10) * scaleFactor;
+				pt.wobbleSpeed = randRange(0.040, 0.062);
+				pt.spin = randRange(-0.9, 0.9);
+				pt.flip = rand01() * kTwoPi;
+				pt.flipSpeed = randRange(0.035, 0.075);
+				pt.shade = rand01();
+				pt.decay = randRange(0.0070, 0.0115);
 				break;
 			case ParticleStyle::Letters: {
 				const auto angle = -kPi * 0.5 + randRange(-1.1, 1.1);
 				const auto force = randRange(1.6, 3.8);
 				pt.vx = std::cos(angle) * force * kParticleSpreadX * vScale;
 				pt.vy = std::sin(angle) * force * kParticleSpreadY * vScale;
-				pt.size = std::max(6.0 * scaleFactor, base * randRange(0.50, 0.72));
+				pt.size = std::max(5.0 * scaleFactor, base * randRange(0.38, 0.86));
 				pt.decay = randRange(0.014, 0.028);
 				pt.gravity = 0.09 * vScale;
 				pt.drag = 0.015;
@@ -1607,8 +2051,12 @@ void ParticleSystem::burst(
 			}
 			}
 
+			const auto airborne = (effectiveStyle == int(ParticleStyle::Snow))
+				|| (effectiveStyle == int(ParticleStyle::Sakura));
 			if (!isFall) {
-				if (sweep) {
+				if (sweep && airborne) {
+					pt.vx += randRange(0.2, 0.9) * scaleFactor;
+				} else if (sweep) {
 					pt.vx = std::abs(pt.vx) * 0.35 + randRange(0.5, 1.8) * vScale;
 					pt.vy = std::min(pt.vy, qreal(0.)) * 0.4 - randRange(0.3, 1.1) * vScale;
 					pt.wind = std::abs(pt.wind) + randRange(0.004, 0.012) * vScale;
@@ -1617,7 +2065,10 @@ void ParticleSystem::burst(
 						pt.decay *= 0.7;
 						pt.size *= randRange(0.6, 1.0);
 					}
-					const auto reach = Clamp01((px - cell.rect.left()) / width);
+				}
+				if (sweep) {
+					const auto across = Clamp01((px - cell.rect.left()) / width);
+					const auto reach = cell.wipeBack ? (1. - across) : across;
 					const auto cellDelay = std::max(crl::time(0), cell.startTime - now);
 					pt.wait = (float64(cellDelay) + float64(cell.wipeDuration) * reach) / 16.
 						+ randRange(0., 1.5);
@@ -1630,6 +2081,37 @@ void ParticleSystem::burst(
 			_items.push_back(std::move(pt));
 		}
 	}
+}
+
+void ParticleSystem::stepAirborne(
+		DeletionParticle &pt,
+		float64 scale,
+		crl::time now) {
+	// Air drag pulls the launch impulse towards a slow swaying fall, while
+	// one gust field moves the neighbours together.
+	const auto scaleFactor = style::Scale() / 100.;
+	const auto petal = (pt.style == int(ParticleStyle::Sakura));
+	const auto gust = std::sin(
+		float64(now % 1000000) * 0.0013 + pt.x * 0.011 / scaleFactor)
+		* 0.30 * scaleFactor;
+	const auto sway = std::sin(pt.wobblePhase);
+	const auto glide = petal
+		? (1. - 0.55 * std::cos(pt.wobblePhase * 2.))
+		: 1.;
+	const auto settle = 1. - std::pow(petal ? 0.935 : 0.95, scale);
+	pt.vx += (gust + sway * pt.wobble - pt.vx) * settle;
+	pt.vy += (pt.terminal * glide - pt.vy) * settle;
+	pt.x += pt.vx * scale;
+	pt.y += pt.vy * scale;
+	pt.rotation += pt.spin * scale;
+	if (petal) {
+		// A petal leans into the direction it glides to.
+		pt.rotation += std::cos(pt.wobblePhase) * pt.wobbleSpeed * 34. * scale;
+	}
+	pt.flip += pt.flipSpeed
+		* (1. + std::abs(pt.vy) / scaleFactor * 0.6)
+		* scale;
+	pt.life -= pt.decay * scale;
 }
 
 bool ParticleSystem::step(crl::time now) {
@@ -1656,6 +2138,15 @@ bool ParticleSystem::step(crl::time now) {
 		}
 		pt.time += scale;
 		pt.wobblePhase += pt.wobbleSpeed * scale;
+		if (pt.style == int(ParticleStyle::Snow)
+			|| pt.style == int(ParticleStyle::Sakura)) {
+			stepAirborne(pt, scale, now);
+			if (pt.life <= 0.) {
+				_items[i] = std::move(_items.back());
+				_items.pop_back();
+			}
+			continue;
+		}
 		pt.vx += pt.wind * scale;
 		if (pt.turbulence != 0.) {
 			pt.vx += std::sin(pt.time * pt.turbulenceFx + pt.turbulencePx)
@@ -1668,10 +2159,6 @@ bool ParticleSystem::step(crl::time now) {
 			: (std::sin(pt.wobblePhase) * pt.wobble);
 		pt.x += (pt.vx + sway) * scale;
 		pt.y += pt.vy * scale;
-		if (pt.style == int(ParticleStyle::Sakura) && pt.wobble != 0.) {
-			pt.y += std::cos(pt.wobblePhase * 2.) * pt.wobble * 0.18 * scale;
-			pt.rotation += std::cos(pt.wobblePhase) * 1.9 * scale;
-		}
 		pt.vy += pt.gravity * scale;
 		const auto damping = std::pow(1. - std::min(0.5, pt.drag), scale);
 		pt.vx *= damping;
@@ -1723,135 +2210,21 @@ void ParticleSystem::paint(QPainter &p) const {
 	}
 	p.save();
 	auto hq = PainterHighQualityEnabler(p);
-	const auto &petalPath = SakuraPetalPath();
-	static const auto kSakuraRibColor = QColor(0xE0, 0x67, 0x9A);
-
 	for (const auto &pt : _items) {
+		const auto fall = (pt.style == int(ParticleStyle::Fall));
 		auto alpha = 0.;
 		if (pt.wait > 0.) {
-			alpha = (pt.style == int(ParticleStyle::Fall)) ? 1. : 0.;
+			alpha = fall ? 1. : 0.;
+		} else if (fall) {
+			alpha = std::min(1., Clamp01(pt.life) / 0.2);
+		} else if (pt.style == int(ParticleStyle::Snow)
+			|| pt.style == int(ParticleStyle::Sakura)) {
+			alpha = SmoothStep(pt.life / 0.55) * Clamp01(pt.time / 4.);
 		} else {
-			const auto v = Clamp01(pt.life);
-			alpha = (pt.style == int(ParticleStyle::Fall))
-				? std::min(1., v / 0.2)
-				: (v * v * (3. - 2. * v));
+			alpha = SmoothStep(pt.life);
 		}
-		if (alpha <= 0.004) {
-			continue;
-		}
-
-		switch (static_cast<ParticleStyle>(pt.style)) {
-		case ParticleStyle::Snow: {
-			const auto sz = std::max(qreal(2.), pt.size * (0.55 + 0.45 * pt.life));
-			const auto frost = LightenColor(pt.color, 0.60);
-			p.setPen(Qt::NoPen);
-			p.setBrush(WithAlphaF(frost, alpha * 0.16));
-			p.drawEllipse(QPointF(pt.x, pt.y), sz * 0.85, sz * 0.85);
-
-			auto pen = QPen(
-				WithAlphaF(frost, std::max(0.125, alpha)),
-				std::max(qreal(1.), sz * 0.13),
-				Qt::SolidLine,
-				Qt::RoundCap);
-			p.setPen(pen);
-			p.setBrush(Qt::NoBrush);
-			const auto radius = std::max(qreal(2.), sz * 0.5);
-			const auto branch = radius * 0.35;
-			const auto knot = radius * 0.38;
-			p.save();
-			p.translate(pt.x, pt.y);
-			p.rotate(pt.rotation);
-			for (auto i = 0; i < 3; ++i) {
-				p.rotate(60.);
-				p.drawLine(QPointF(-radius, 0.), QPointF(radius, 0.));
-				p.drawLine(QPointF(knot, 0.), QPointF(knot - branch, -branch));
-				p.drawLine(QPointF(knot, 0.), QPointF(knot - branch, branch));
-				p.drawLine(QPointF(-knot, 0.), QPointF(-knot + branch, -branch));
-				p.drawLine(QPointF(-knot, 0.), QPointF(-knot + branch, branch));
-			}
-			p.restore();
-
-			p.setPen(Qt::NoPen);
-			p.setBrush(WithAlphaF(LightenColor(pt.color, 0.85), alpha * 0.90));
-			const auto dotR = std::max(qreal(1.), sz * 0.10);
-			p.drawEllipse(QPointF(pt.x, pt.y), dotR, dotR);
-			break;
-		}
-		case ParticleStyle::Sakura: {
-			const auto sz = std::max(qreal(2.), pt.size * (0.55 + 0.45 * pt.life));
-			const auto w = std::max(qreal(2.), sz * 0.62);
-			const auto h = std::max(qreal(3.), sz * pt.stretch);
-			p.save();
-			p.translate(pt.x, pt.y);
-			p.rotate(pt.rotation);
-			p.setPen(Qt::NoPen);
-
-			const auto drawPetal = [&](qreal pw, qreal ph, qreal yOff, const QColor &col) {
-				p.save();
-				if (yOff != 0.) {
-					p.translate(0., yOff);
-				}
-				p.scale(pw, ph);
-				p.setBrush(col);
-				p.drawPath(petalPath);
-				p.restore();
-			};
-			drawPetal(w * 1.30, h * 1.24, 0., WithAlphaF(LightenColor(pt.color, 0.45), alpha * 0.22));
-			drawPetal(w, h, 0., WithAlphaF(pt.color, std::max(0.095, alpha)));
-			drawPetal(w * 0.55, h * 0.55, -h * 0.055, WithAlphaF(LightenColor(pt.color, 0.35), alpha * 0.45));
-
-			auto ribPen = QPen(
-				WithAlphaF(
-					MixColor(pt.color, kSakuraRibColor, 0.55),
-					std::min(0.63, std::max(0.11, alpha * 0.55))),
-				std::max(qreal(1.), sz * 0.08),
-				Qt::SolidLine,
-				Qt::RoundCap);
-			p.setPen(ribPen);
-			p.drawLine(QPointF(0., -h * 0.28), QPointF(0., h * 0.38));
-			p.restore();
-			break;
-		}
-		case ParticleStyle::Letters:
-		case ParticleStyle::Fall: {
-			const auto sz = std::max(qreal(6.), pt.size);
-			const auto shrink = (pt.style == int(ParticleStyle::Fall))
-				? 1.
-				: (0.55 + 0.45 * pt.life);
-			auto font = pt.font;
-			font.setPixelSize(std::max(4, int(std::lround(sz))));
-			const auto adv = QFontMetricsF(font).horizontalAdvance(pt.text);
-			p.save();
-			p.setRenderHint(QPainter::TextAntialiasing, true);
-			p.translate(pt.x, pt.y);
-			p.rotate(pt.rotation);
-			p.scale(shrink, shrink);
-			p.setFont(font);
-			p.setPen(WithAlphaF(pt.color, alpha));
-			p.drawText(QPointF(-adv * 0.5, sz * 0.35), pt.text);
-			p.restore();
-			break;
-		}
-		case ParticleStyle::Dust:
-		default: {
-			const auto flickerMul = (pt.flicker <= 0.)
-				? 1.
-				: (0.80 + 0.20 * std::sin(pt.time * pt.flicker + pt.flickerPhase));
-			const auto a = alpha * flickerMul;
-			const auto radius = std::max(
-				qreal(0.8),
-				pt.size * (0.50 + 0.40 * (1. - pt.life)) * 0.5);
-			p.setPen(Qt::NoPen);
-			p.setBrush(WithAlphaF(LightenColor(pt.color, 0.30), a * 0.32));
-			p.drawEllipse(QPointF(pt.x, pt.y), radius * 2.0, radius * 2.0);
-			p.setBrush(WithAlphaF(pt.color, a * 0.88));
-			p.drawEllipse(QPointF(pt.x, pt.y), radius, radius);
-			if (pt.life > 0.5) {
-				p.setBrush(WithAlphaF(LightenColor(pt.color, 0.70), a * (pt.life - 0.5) * 1.7));
-				p.drawEllipse(QPointF(pt.x, pt.y), radius * 0.45, radius * 0.45);
-			}
-			break;
-		}
+		if (alpha > 0.004) {
+			PaintParticle(p, pt, alpha);
 		}
 	}
 	p.restore();
@@ -1869,10 +2242,8 @@ QRect ParticleSystem::computeDirtyRect(const QPoint &originInOverlay) const {
 		auto r = qreal(0.);
 		switch (static_cast<ParticleStyle>(pt.style)) {
 		case ParticleStyle::Snow:
-			r = pt.size * 1.1 + 3.;
-			break;
 		case ParticleStyle::Sakura:
-			r = pt.size * std::max(qreal(1.3), pt.stretch * 1.25) + 3.;
+			r = pt.size + 3.;
 			break;
 		case ParticleStyle::Letters:
 		case ParticleStyle::Fall:
@@ -1910,6 +2281,7 @@ void SmoothCaret::reset() {
 	_lastTargetKey = -1;
 	_lastOffset = -1;
 	_focused = false;
+	_shape = {};
 	_trailHead = 0;
 	_trailSize = 0;
 }
@@ -1975,11 +2347,20 @@ void SmoothCaret::rememberTrail(
 	_trailSize = std::min(kTrailCapacity, _trailSize + 1);
 }
 
-bool SmoothCaret::drawTrail(
-		QPainter &p,
-		float64 shapeAlpha,
-		crl::time now) {
-	auto alive = false;
+bool SmoothCaret::pruneTrail(crl::time now) {
+	auto alive = 0;
+	while (alive < _trailSize) {
+		const auto i = (_trailHead + kTrailCapacity - 1 - alive) % kTrailCapacity;
+		if (now - _trail[i].time >= kTrailDurationMs) {
+			break;
+		}
+		++alive;
+	}
+	_trailSize = alive;
+	return (alive > 0);
+}
+
+void SmoothCaret::drawTrail(QPainter &p, crl::time now) const {
 	p.save();
 	auto hq = PainterHighQualityEnabler(p);
 	p.setPen(Qt::NoPen);
@@ -1987,12 +2368,10 @@ bool SmoothCaret::drawTrail(
 		const auto i = (_trailHead + kTrailCapacity - 1 - k) % kTrailCapacity;
 		const auto age = now - _trail[i].time;
 		if (age >= kTrailDurationMs) {
-			_trailSize = k;
 			break;
 		}
-		alive = true;
 		const auto fade = 1. - float64(age) / float64(kTrailDurationMs);
-		const auto alpha = fade * fade * kTrailAlpha * shapeAlpha * _trail[i].color.alphaF();
+		const auto alpha = fade * fade * kTrailAlpha * _trail[i].color.alphaF();
 		if (alpha <= 0.004) {
 			continue;
 		}
@@ -2007,7 +2386,30 @@ bool SmoothCaret::drawTrail(
 		p.drawRoundedRect(QRectF(cx - hw, cy - hh, hw * 2., hh * 2.), r, r);
 	}
 	p.restore();
-	return alive;
+}
+
+void SmoothCaret::drawShape(QPainter &p) const {
+	p.save();
+	auto hq = PainterHighQualityEnabler(p);
+	p.setPen(Qt::NoPen);
+	p.setBrush(_shape.color);
+	p.drawRoundedRect(_shape.rect, _shape.radius, _shape.radius);
+	p.restore();
+}
+
+void SmoothCaret::paintUnder(QPainter &p, crl::time now) const {
+	if (_trailSize > 0) {
+		drawTrail(p, now);
+	}
+	if (_shape.visible && _shape.wide) {
+		drawShape(p);
+	}
+}
+
+void SmoothCaret::paintOver(QPainter &p) const {
+	if (_shape.visible && !_shape.wide) {
+		drawShape(p);
+	}
 }
 
 void SmoothCaret::expireWaves(crl::time now, crl::time jumpDuration) {
@@ -2053,8 +2455,7 @@ crl::time SmoothCaret::untilNextFade(crl::time now) const {
 	return 0;
 }
 
-crl::time SmoothCaret::draw(
-		QPainter &p,
+crl::time SmoothCaret::advance(
 		const TextAnimationConfig &config,
 		const QRectF &targetRect,
 		qreal cellWidth,
@@ -2071,6 +2472,7 @@ crl::time SmoothCaret::draw(
 		if (_focused) {
 			reset();
 		}
+		_shape = {};
 		return -1;
 	}
 
@@ -2306,25 +2708,31 @@ crl::time SmoothCaret::draw(
 		? blinkAlpha(now)
 		: (_anchor = now, 1.);
 
-	auto trailing = false;
-	if (config.cursorTrail) {
-		trailing = drawTrail(p, shapeAlpha, now);
-	} else {
+	// A stretched caret passes behind the letters and lets them through.
+	const auto spread = (shape == CaretShape::Underline)
+		? 0.
+		: Clamp01((rect.width() - baseW * 1.3) / (_targetHeight * 0.45));
+	const auto veil = isCellShape
+		? 1.
+		: (1. - (1. - kWideCaretAlpha) * spread);
+	const auto finalAlpha = alpha * shapeAlpha * veil;
+	_shape = {
+		.rect = rect,
+		.radius = radius,
+		.color = WithAlphaF(color, color.alphaF() * finalAlpha),
+		.visible = (finalAlpha > 0.004),
+		.wide = (spread > 0.),
+	};
+
+	auto trailing = config.cursorTrail && pruneTrail(now);
+	if (!config.cursorTrail) {
 		_trailSize = 0;
-	}
-
-	const auto finalAlpha = alpha * shapeAlpha;
-	if (finalAlpha > 0.004) {
-		p.save();
-		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(Qt::NoPen);
-		p.setBrush(WithAlphaF(color, color.alphaF() * finalAlpha));
-		p.drawRoundedRect(rect, radius, radius);
-		p.restore();
-	}
-
-	if (config.cursorTrail && moving) {
-		rememberTrail(rect, radius, color, now);
+	} else if (moving) {
+		rememberTrail(
+			rect,
+			radius,
+			WithAlphaF(color, color.alphaF() * shapeAlpha * veil),
+			now);
 		trailing = true;
 	}
 
@@ -2680,6 +3088,134 @@ crl::time LiquidSelection::drawLineEdit(
 		: crl::time(-1);
 }
 
+void TextFlow::clear() {
+	_runs.clear();
+	_lastFrame = 0;
+}
+
+const TextFlow::Run *TextFlow::find(int position) const {
+	for (const auto &run : _runs) {
+		if (position >= run.start && position < run.end) {
+			return &run;
+		}
+	}
+	return nullptr;
+}
+
+qreal TextFlow::shiftAt(int position) const {
+	const auto run = find(position);
+	return run ? run->shift : 0.;
+}
+
+void TextFlow::rebuild(
+		const std::vector<CapturedCluster> &was,
+		const std::vector<CapturedCluster> &now,
+		int pos,
+		int removed,
+		int added,
+		crl::time time) {
+	auto runs = std::vector<Run>();
+	auto lastTop = 0.;
+	auto extend = false;
+	auto from = was.begin();
+	for (const auto &cluster : now) {
+		const auto before = (cluster.end <= pos);
+		if (!before && cluster.start < pos + added) {
+			extend = false;
+			continue;
+		}
+		const auto start = before
+			? cluster.start
+			: (cluster.start - added + removed);
+		while (from != was.end() && from->start < start) {
+			++from;
+		}
+		if (from == was.end()) {
+			break;
+		} else if (from->start != start) {
+			extend = false;
+			continue;
+		}
+		const auto previous = find(start);
+		const auto sameRow = std::abs(from->rect.top() - cluster.rect.top())
+			< cluster.rect.height() * 0.5;
+		auto shift = 0.;
+		auto fadeStart = previous ? previous->fadeStart : crl::time(0);
+		if (sameRow) {
+			shift = from->rect.left()
+				+ (previous ? previous->shift : 0.)
+				- cluster.rect.left();
+		} else if (std::abs(from->rect.left() - cluster.rect.left()) > 1.) {
+			// Wrapped to another line, flying there would cross the text.
+			fadeStart = time;
+		}
+		if (std::abs(shift) < kFlowSettle) {
+			shift = 0.;
+		}
+		if (shift == 0. && !fadeStart) {
+			extend = false;
+			continue;
+		}
+		if (extend
+			&& runs.back().fadeStart == fadeStart
+			&& std::abs(runs.back().shift - shift) < 0.75
+			&& std::abs(lastTop - cluster.rect.top()) < 1.) {
+			runs.back().end = cluster.end;
+		} else {
+			runs.push_back({
+				.start = cluster.start,
+				.end = cluster.end,
+				.shift = shift,
+				.fadeStart = fadeStart,
+			});
+		}
+		lastTop = cluster.rect.top();
+		extend = true;
+	}
+	if (_runs.empty()) {
+		_lastFrame = 0;
+	}
+	_runs = std::move(runs);
+}
+
+void TextFlow::addReveal(int start, int end, crl::time time) {
+	// A revealed line replaces the shorter runs it covers.
+	_runs.erase(
+		std::remove_if(_runs.begin(), _runs.end(), [&](const Run &run) {
+			return run.start < end && run.end > start;
+		}),
+		_runs.end());
+	_runs.push_back({ .start = start, .end = end, .fadeStart = time });
+}
+
+void TextFlow::advance(const TextAnimationConfig &config, crl::time now) {
+	if (_runs.empty()) {
+		_lastFrame = 0;
+		return;
+	}
+	const auto elapsed = _lastFrame
+		? std::clamp(float64(now - _lastFrame), 0., 50.)
+		: 0.;
+	_lastFrame = now;
+	const auto keep = std::pow(
+		1. - kFlowFollow,
+		elapsed / 16. * 300. / std::max(1, config.durationMs));
+	for (auto &run : _runs) {
+		run.shift *= keep;
+		if (std::abs(run.shift) < kFlowSettle) {
+			run.shift = 0.;
+		}
+		if (run.fadeStart && now >= run.fadeStart + kRevealMs) {
+			run.fadeStart = 0;
+		}
+	}
+	_runs.erase(
+		std::remove_if(_runs.begin(), _runs.end(), [](const Run &run) {
+			return run.shift == 0. && !run.fadeStart;
+		}),
+		_runs.end());
+}
+
 TextEditAnimator::TextEditAnimator(not_null<QTextEdit*> edit)
 : _edit(edit)
 , _lastPlainText(edit->document()->toPlainText())
@@ -2709,6 +3245,8 @@ TextEditAnimator::TextEditAnimator(not_null<QTextEdit*> edit)
 			_particles.clear();
 			_snapshot.clear();
 			_snapshotDirty = true;
+			_flow.clear();
+			_revealFrom = _revealTill = -1;
 			_caret.reset();
 			_selection.reset();
 			_animation.stop();
@@ -2727,9 +3265,7 @@ TextEditAnimator::TextEditAnimator(not_null<QTextEdit*> edit)
 			if (!config.particles) {
 				_particles.clear();
 			}
-			if (config.ghosts || config.particles) {
-				_snapshotDirty = true;
-			}
+			_snapshotDirty = true;
 			for (auto &g : _glyphs) {
 				g.sharpImage = QImage();
 				g.blurredImage = QImage();
@@ -2780,7 +3316,7 @@ void TextEditAnimator::pruneGhosts(
 	if (_ghosts.empty()) {
 		return;
 	}
-	const auto duration = crl::time(std::max(1, config.durationMs));
+	const auto duration = GhostDuration(config);
 	for (auto i = int(_ghosts.size()) - 1; i >= 0; --i) {
 		const auto &g = _ghosts[i];
 		const auto expired = (g.wipeDuration > 0)
@@ -3042,6 +3578,8 @@ void TextEditAnimator::stepAnimation() {
 		_glyphs.clear();
 		_ghosts.clear();
 		_particles.clear();
+		_flow.clear();
+		_revealFrom = _revealTill = -1;
 		_caret.reset();
 		_selection.reset();
 		syncTimers(-1);
@@ -3057,6 +3595,8 @@ void TextEditAnimator::stepAnimation() {
 	const auto prevGlyphCount = _glyphs.size();
 	const auto prevGhostCount = _ghosts.size();
 	const auto prevHadParticles = !_particles.empty();
+	const auto flowing = !_flow.empty() || (_revealFrom >= 0);
+	_flow.advance(config, now);
 	measureGlyphs(shift, config, now);
 	pruneGhosts(config, now);
 	_particles.step(now);
@@ -3077,7 +3617,7 @@ void TextEditAnimator::stepAnimation() {
 	const auto selDue = (_lastSelectionDelay == 0)
 		|| (_lastSelectionDelay > 0 && now >= _nextSelectionPaintTime);
 
-	if (glyphsExpired || (!useOverlay && (hasOverlay || hadInlineChange)) || caretDue || selDue) {
+	if (flowing || glyphsExpired || (!useOverlay && (hasOverlay || hadInlineChange)) || caretDue || selDue) {
 		if (const auto vp = _edit->viewport()) {
 			vp->update();
 		}
@@ -3091,7 +3631,7 @@ void TextEditAnimator::stepAnimation() {
 			scheduleHideOverlay();
 		}
 	}
-	if (!hasOverlay && !caretDue && !selDue) {
+	if (!flowing && !hasOverlay && !caretDue && !selDue) {
 		const auto remaining = CombineDelays(
 			RemainingWakeDelay(_lastCaretDelay, _nextCaretPaintTime, now),
 			RemainingWakeDelay(_lastSelectionDelay, _nextSelectionPaintTime, now));
@@ -3230,6 +3770,8 @@ void TextEditAnimator::clearGlyphs() {
 	_particles.clear();
 	_snapshot.clear();
 	_snapshotDirty = true;
+	_flow.clear();
+	_revealFrom = _revealTill = -1;
 	_selection.reset();
 	_lastPlainText = _edit->document()->toPlainText();
 	hideOverlay();
@@ -3330,24 +3872,31 @@ void TextEditAnimator::spawnGlyphs(
 	if (end - start > kMaxAnimatedPasteLength) {
 		return;
 	}
-	auto pos = start;
-	while (pos < end && int(_glyphs.size()) < kMaxAnimatingGlyphs) {
+	auto ranges = std::vector<CharRange>();
+	for (auto pos = start; pos < end;) {
 		finder.setPosition(pos);
 		auto next = int(finder.toNextBoundary());
 		if (next <= pos || next > end) {
 			next = std::min(pos + 1, end);
 		}
 		if (!IsBlankCluster(text, pos, next)) {
-			const auto isEmoji = (next - pos == 1)
-				&& (text.at(pos) == QChar::ObjectReplacementCharacter);
-			_glyphs.push_back(AnimatingGlyph{
-				.start = pos,
-				.end = next,
-				.startTime = now,
-				.isEmoji = isEmoji,
-			});
+			ranges.push_back({ pos, next });
 		}
 		pos = next;
+	}
+	const auto count = int(ranges.size());
+	for (auto i = 0; i < count; ++i) {
+		if (int(_glyphs.size()) >= kMaxAnimatingGlyphs) {
+			break;
+		}
+		const auto &range = ranges[i];
+		_glyphs.push_back(AnimatingGlyph{
+			.start = range.start,
+			.end = range.end,
+			.startTime = now + WaveDelay(i, count),
+			.isEmoji = (range.end - range.start == 1)
+				&& (text.at(range.start) == QChar::ObjectReplacementCharacter),
+		});
 	}
 }
 
@@ -3364,7 +3913,9 @@ void TextEditAnimator::onDocumentChanged(bool suppressAnimation, int insertionPo
 			_selection.reset();
 			hideOverlay();
 		}
-		if (active && (config.ghosts || config.particles)) {
+		_flow.clear();
+		_revealFrom = _revealTill = -1;
+		if (active) {
 			captureSnapshot();
 		} else {
 			_snapshot.clear();
@@ -3387,17 +3938,28 @@ void TextEditAnimator::onDocumentChanged(bool suppressAnimation, int insertionPo
 		-_edit->horizontalScrollBar()->value(),
 		-_edit->verticalScrollBar()->value());
 
+	const auto comparable = !_snapshotDirty
+		&& (_snapshotViewportWidth == _edit->viewport()->width());
+	const auto was = base::take(_snapshot);
+	captureSnapshot();
+	if (comparable && !_snapshot.empty()) {
+		_flow.advance(config, now);
+		_flow.rebuild(was, _snapshot, diff.pos, diff.removed, diff.added, now);
+	} else {
+		_flow.clear();
+	}
+
 	if (diff.removed > 0
 		&& diff.removed <= kMaxAnimatedDeletionLength
 		&& (config.ghosts || config.particles)
-		&& !_snapshot.empty()) {
+		&& !was.empty()) {
 		auto finder = QTextBoundaryFinder(QTextBoundaryFinder::Grapheme, oldText);
 		const auto delStart = SnapGraphemeFloor(finder, diff.pos, int(oldText.size()));
 		const auto delEnd = SnapGraphemeCeil(finder, diff.pos + diff.removed, int(oldText.size()));
 		const auto vp = _edit->viewport();
 		const auto vpBounds = vp ? QRectF(vp->rect()) : QRectF();
 		auto cells = std::vector<GhostGlyph>();
-		for (const auto &c : _snapshot) {
+		for (const auto &c : was) {
 			if (c.end <= delStart || c.start >= delEnd) {
 				continue;
 			}
@@ -3420,6 +3982,21 @@ void TextEditAnimator::onDocumentChanged(bool suppressAnimation, int insertionPo
 				break;
 			}
 		}
+		auto incoming = IncomingText();
+		for (const auto &cluster : _snapshot) {
+			if (cluster.start < diff.pos + diff.added) {
+				continue;
+			}
+			const auto rect = cluster.rect.translated(shift);
+			const auto moved = _flow.shiftAt(cluster.start);
+			if (incoming.row.isEmpty() && moved > 0.) {
+				incoming.row = rect;
+				incoming.from = rect.left() + moved;
+				incoming.to = rect.left();
+			} else {
+				incoming.covered.push_back(rect);
+			}
+		}
 		if (!cells.empty()) {
 			SpawnDeletionEffects(
 				_ghosts,
@@ -3427,6 +4004,7 @@ void TextEditAnimator::onDocumentChanged(bool suppressAnimation, int insertionPo
 				config,
 				std::move(cells),
 				vpBounds,
+				incoming,
 				diff.added > 0,
 				now);
 		}
@@ -3445,8 +4023,15 @@ void TextEditAnimator::onDocumentChanged(bool suppressAnimation, int insertionPo
 	}
 	_caret.wake(now);
 
-	if (config.ghosts || config.particles) {
-		captureSnapshot();
+	_revealFrom = _revealTill = -1;
+	if (diff.added > kMaxAnimatedPasteLength) {
+		// The lines get their final places only when the field is painted.
+		_revealFrom = diff.pos;
+		_revealTill = diff.pos + diff.added;
+	}
+	if (!_flow.empty() || _revealFrom >= 0) {
+		repaintViewport();
+		syncTimers(0);
 	}
 	if (hasOverlayContent()) {
 		measureGlyphs(shift, config, now);
@@ -3456,6 +4041,44 @@ void TextEditAnimator::onDocumentChanged(bool suppressAnimation, int insertionPo
 		syncTimers(0);
 	} else if (config.cursorEnabled || config.liquidSelection) {
 		repaintViewport();
+	}
+}
+
+void TextEditAnimator::startReveal(crl::time now) {
+	const auto from = std::exchange(_revealFrom, -1);
+	const auto till = std::exchange(_revealTill, -1);
+	const auto doc = _edit->document();
+	const auto docLayout = doc->documentLayout();
+	const auto top = _edit->verticalScrollBar()->value();
+	const auto bottom = top + _edit->viewport()->height();
+	auto lines = std::vector<CharRange>();
+	for (auto block = doc->findBlock(from);
+			block.isValid() && block.position() < till;
+			block = block.next()) {
+		const auto blockTop = docLayout->blockBoundingRect(block).top();
+		const auto layout = block.layout();
+		const auto count = layout ? layout->lineCount() : 0;
+		for (auto i = 0; i < count; ++i) {
+			const auto line = layout->lineAt(i);
+			const auto start = block.position() + line.textStart();
+			const auto range = CharRange{
+				std::max(from, start),
+				std::min(till, start + line.textLength()),
+			};
+			const auto y = blockTop + line.y();
+			if (y >= bottom) {
+				break;
+			} else if (range.start < range.end && y + line.height() > top) {
+				lines.push_back(range);
+			}
+		}
+	}
+	const auto count = int(lines.size());
+	const auto step = std::min(
+		kRevealStepMs,
+		kRevealMaxDelayMs / std::max(count, 1));
+	for (auto i = 0; i < count; ++i) {
+		_flow.addReveal(lines[i].start, lines[i].end, now + i * step);
 	}
 }
 
@@ -3531,8 +4154,9 @@ void TextEditAnimator::measureGlyphs(
 			const auto advance = fm.horizontalAdvance(clusterText);
 			x1 = x0 + std::max(advance, qreal(1.));
 		}
-		const auto left = origin.x() + std::min(x0, x1);
-		const auto right = origin.x() + std::max(x0, x1);
+		const auto flow = _flow.shiftAt(g.start);
+		const auto left = origin.x() + std::min(x0, x1) + flow;
+		const auto right = origin.x() + std::max(x0, x1) + flow;
 		const auto top = origin.y() + line.y();
 		const auto bottom = top + line.height();
 		const auto newRect = QRectF(
@@ -3605,6 +4229,9 @@ void TextEditAnimator::paintGlyphs(
 			|| g.rect.left() >= vpSize.width()) {
 			continue;
 		}
+		if (now < g.startTime) {
+			continue;
+		}
 		const auto t = Clamp01(float64(now - g.startTime) / duration);
 		p.save();
 
@@ -3649,7 +4276,7 @@ void TextEditAnimator::paintGlyphs(
 		}
 
 		if (config.blur && clamped < 1.) {
-			const auto blurAlpha = 1. - clamped;
+			const auto blurAlpha = (1. - clamped) * Clamp01(t * 8.);
 			if (blurAlpha > 0.015) {
 				ensureGlyphImage(g, dpr);
 				if (!g.sharpImage.isNull()) {
@@ -3744,6 +4371,8 @@ bool TextEditAnimator::handlePaint(QPaintEvent *e, bool hasPreedit) {
 			_glyphs.clear();
 			_ghosts.clear();
 			_particles.clear();
+			_flow.clear();
+			_revealFrom = _revealTill = -1;
 			_caret.reset();
 			_selection.reset();
 			syncTimers(-1);
@@ -3760,6 +4389,13 @@ bool TextEditAnimator::handlePaint(QPaintEvent *e, bool hasPreedit) {
 	const auto shift = QPointF(-xOffset, -yOffset);
 	_lastScroll = QPoint(xOffset, yOffset);
 
+	if (_snapshotViewportWidth != _edit->viewport()->width()) {
+		_flow.clear();
+	}
+	_flow.advance(config, now);
+	if (_revealFrom >= 0) {
+		startReveal(now);
+	}
 	measureGlyphs(shift, config, now);
 	pruneGhosts(config, now);
 	_particles.step(now);
@@ -3767,8 +4403,7 @@ bool TextEditAnimator::handlePaint(QPaintEvent *e, bool hasPreedit) {
 
 	const auto vp = _edit->viewport();
 	const auto doc = _edit->document();
-	if ((config.ghosts || config.particles)
-		&& vp
+	if (vp
 		&& doc
 		&& (_snapshotDirty
 			|| _snapshotRevision != doc->revision()
@@ -3781,9 +4416,11 @@ bool TextEditAnimator::handlePaint(QPaintEvent *e, bool hasPreedit) {
 	const auto cursor = _edit->textCursor();
 	const auto useLiquidSel = config.liquidSelection && focused;
 	const auto hasOverlay = hasOverlayContent();
+	const auto flowing = !_flow.empty();
 
 	if (!config.cursorEnabled
 		&& !hasOverlay
+		&& !flowing
 		&& (!useLiquidSel || (!cursor.hasSelection() && !_selection.isShown()))) {
 		syncTimers(-1);
 		scheduleHideOverlay();
@@ -3809,6 +4446,77 @@ bool TextEditAnimator::handlePaint(QPaintEvent *e, bool hasPreedit) {
 			now);
 	} else if (_selection.isShown()) {
 		_selection.reset();
+	}
+
+	auto caretDelay = crl::time(-1);
+	if (config.cursorEnabled) {
+		const auto cursorActive = focused
+			&& _edit->isEnabled()
+			&& !cursor.hasSelection()
+			&& !_selection.isShown();
+		auto targetRect = QRectF();
+		auto cellWidth = qreal(8.);
+		auto isRtl = false;
+
+		if (cursorActive) {
+			const auto pos = cursor.position();
+			const auto block = doc->findBlock(pos);
+			const auto layout = block.isValid() ? block.layout() : nullptr;
+			const auto posInBlock = pos - block.position();
+			const auto line = (layout && layout->lineCount() > 0)
+				? layout->lineForTextPosition(posInBlock)
+				: QTextLine();
+			if (line.isValid()) {
+				const auto blockRect = docLayout->blockBoundingRect(block);
+				const auto origin = blockRect.topLeft() + shift;
+				const auto cx = origin.x() + line.cursorToX(posInBlock);
+				const auto top = origin.y() + line.y();
+				targetRect = QRectF(cx, top, 1., std::max(qreal(1.), line.height()));
+
+				const auto blockText = block.text();
+				const auto fm = QFontMetricsF(_edit->font());
+				const auto fallbackW = std::max(qreal(6.), fm.horizontalAdvance(u'o'));
+				cellWidth = fallbackW;
+				if (posInBlock < blockText.size()) {
+					auto finder = QTextBoundaryFinder(QTextBoundaryFinder::Grapheme, blockText);
+					finder.setPosition(posInBlock);
+					auto next = int(finder.toNextBoundary());
+					if (next <= posInBlock || next > blockText.size()) {
+						next = posInBlock + 1;
+					}
+					if (next <= line.textStart() + line.textLength()) {
+						const auto nextX = line.cursorToX(next);
+						const auto curX = line.cursorToX(posInBlock);
+						isRtl = (nextX < curX);
+						const auto w = std::abs(nextX - curX);
+						if (w > 0.5) {
+							cellWidth = std::max(fallbackW * 0.5, w);
+						}
+					}
+				}
+			} else {
+				const auto cr = _edit->cursorRect();
+				targetRect = QRectF(cr.left(), cr.top(), 1., std::max(1, cr.height()));
+				cellWidth = std::max(qreal(6.), QFontMetricsF(_edit->font()).horizontalAdvance(u'o'));
+			}
+		}
+
+		const auto windowActive = preview
+			|| (_edit->window() && _edit->window()->isActiveWindow());
+		caretDelay = _caret.advance(
+			config,
+			targetRect,
+			cellWidth,
+			_edit->palette().color(QPalette::Text),
+			st::windowBgActive->c,
+			cursor.position(),
+			isRtl,
+			cursorActive,
+			windowActive,
+			qreal(0.),
+			qreal(vp->width()),
+			now);
+		_caret.paintUnder(p, now);
 	}
 
 	QAbstractTextDocumentLayout::PaintContext ctx;
@@ -3837,12 +4545,37 @@ bool TextEditAnimator::handlePaint(QPaintEvent *e, bool hasPreedit) {
 
 	ctx.clip = QRectF(clipRect).translated(xOffset, yOffset);
 
-	struct MaskedLine {
+	struct LineRun {
+		QRectF rect;
+		QPointF offset;
+		float64 opacity = 1.;
+	};
+	struct LineBand {
 		QTextBlock block;
 		int lineIndex = 0;
 		QRect bandRect;
+		bool masked = false;
+		std::vector<LineRun> runs;
 	};
-	auto maskedLines = std::vector<MaskedLine>();
+	auto bands = std::vector<LineBand>();
+	const auto bandFor = [&](const QTextBlock &block, const QTextLine &line)
+	-> LineBand& {
+		for (auto &band : bands) {
+			if (band.block == block && band.lineIndex == line.lineNumber()) {
+				return band;
+			}
+		}
+		const auto blockRect = docLayout->blockBoundingRect(block);
+		const auto top = blockRect.top() + shift.y() + line.y();
+		const auto topI = int(std::floor(top));
+		const auto bottomI = int(std::ceil(top + line.height()));
+		bands.push_back({
+			.block = block,
+			.lineIndex = line.lineNumber(),
+			.bandRect = QRect(0, topI, vp->width(), std::max(1, bottomI - topI)),
+		});
+		return bands.back();
+	};
 	auto fallbackExclude = std::vector<QRectF>();
 	const auto hiddenRanges = !_glyphs.empty()
 		? CollectHiddenTextRanges(_glyphs)
@@ -3871,56 +4604,79 @@ bool TextEditAnimator::handlePaint(QPaintEvent *e, bool hasPreedit) {
 				fallbackExclude.push_back(g.rect);
 				continue;
 			}
-			const auto blockNum = block.blockNumber();
-			const auto lineIdx = line.lineNumber();
-			auto exists = false;
-			for (const auto &ml : maskedLines) {
-				if (ml.block.blockNumber() == blockNum && ml.lineIndex == lineIdx) {
-					exists = true;
-					break;
-				}
-			}
-			if (!exists) {
-				const auto blockRect = docLayout->blockBoundingRect(block);
-				const auto topF = blockRect.top() + shift.y() + line.y();
-				const auto topI = int(std::floor(topF));
-				const auto bottomI = int(std::ceil(topF + line.height()));
-				maskedLines.push_back({
-					.block = block,
-					.lineIndex = lineIdx,
-					.bandRect = QRect(0, topI, vp->width(), std::max(1, bottomI - topI)),
-				});
-			}
+			bandFor(block, line).masked = true;
 		}
 	}
-
-	p.save();
-	if (!maskedLines.empty()) {
-		auto region = QRegion(clipRect);
-		for (const auto &ml : maskedLines) {
-			region -= ml.bandRect;
+	for (const auto &run : _flow.runs()) {
+		const auto block = doc->findBlock(run.start);
+		const auto layout = block.isValid() ? block.layout() : nullptr;
+		if (!layout
+			|| layout->lineCount() <= 0
+			|| NeedsNativeSelection(block.text())) {
+			continue;
 		}
-		p.setClipRegion(region, Qt::IntersectClip);
+		const auto line = layout->lineForTextPosition(run.start - block.position());
+		if (!line.isValid()) {
+			continue;
+		}
+		const auto lineEnd = line.textStart() + line.textLength();
+		const auto till = std::min(run.end - block.position(), lineEnd);
+		const auto origin = docLayout->blockBoundingRect(block).left() + shift.x();
+		const auto left = origin + line.cursorToX(run.start - block.position());
+		const auto right = origin + line.cursorToX(till);
+		if (right <= left) {
+			continue;
+		}
+		const auto shown = !run.fadeStart
+			? 1.
+			: SmoothStep(float64(now - run.fadeStart) / float64(kRevealMs));
+		auto &band = bandFor(block, line);
+		// Whole device pixels keep the letter spacing steady on the way.
+		const auto snap = [&](qreal value) {
+			return std::round(value * dpr) / dpr;
+		};
+		band.runs.push_back({
+			.rect = QRectF(
+				left,
+				band.bandRect.top(),
+				(till >= lineEnd) ? (vp->width() + std::abs(run.shift)) : (right - left),
+				band.bandRect.height()),
+			.offset = QPointF(
+				snap(run.shift),
+				snap(-style::ConvertScaleExact(kFlowLiftDip) * (1. - shown))),
+			.opacity = shown,
+		});
 	}
+	auto textExclude = QPainterPath();
 	if (!fallbackExclude.empty()) {
 		auto exclude = QPainterPath();
 		exclude.setFillRule(Qt::WindingFill);
 		for (const auto &r : fallbackExclude) {
 			exclude.addRect(r);
 		}
-		auto keep = QPainterPath();
-		keep.addRect(QRectF(clipRect));
-		keep = keep.subtracted(exclude.simplified());
-		p.setClipPath(keep, Qt::IntersectClip);
+		textExclude.addRect(QRectF(clipRect));
+		textExclude = textExclude.subtracted(exclude.simplified());
+	}
+
+	p.save();
+	if (!bands.empty()) {
+		auto region = QRegion(clipRect);
+		for (const auto &band : bands) {
+			region -= band.bandRect;
+		}
+		p.setClipRegion(region, Qt::IntersectClip);
+	}
+	if (!textExclude.isEmpty()) {
+		p.setClipPath(textExclude, Qt::IntersectClip);
 	}
 	p.translate(-xOffset, -yOffset);
 	docLayout->draw(&p, ctx);
 	p.restore();
 
-	if (!maskedLines.empty()) {
+	if (!bands.empty()) {
 		const auto defaultFont = _edit->font();
 		const auto defaultPenColor = ctx.palette.color(QPalette::Text);
-		for (const auto &ml : maskedLines) {
+		for (const auto &ml : bands) {
 			const auto blockLayout = ml.block.layout();
 			if (!blockLayout || ml.lineIndex >= blockLayout->lineCount()) {
 				continue;
@@ -4010,10 +4766,60 @@ bool TextEditAnimator::handlePaint(QPaintEvent *e, bool hasPreedit) {
 			const auto dx = localLine.isValid() ? (line.x() - localLine.x()) : line.x();
 			const auto dy = localLine.isValid() ? (line.ascent() - localLine.ascent()) : 0.;
 
+			const auto drawText = [&](
+					const QRectF &rect,
+					const QPointF &offset,
+					float64 opacity) {
+				if (rect.isEmpty() || opacity <= 0.) {
+					return;
+				}
+				p.save();
+				p.setClipRect(QRectF(clipRect), Qt::IntersectClip);
+				p.setClipRect(rect.translated(offset), Qt::IntersectClip);
+				if (!textExclude.isEmpty()) {
+					p.setClipPath(textExclude, Qt::IntersectClip);
+				}
+				p.setOpacity(opacity);
+				p.translate(offset);
+				if (ml.masked) {
+					p.setPen(defaultPenColor);
+					localLayout.draw(
+						&p,
+						QPointF(origin.x() + dx, origin.y() + line.y() + dy));
+				} else {
+					auto bandCtx = ctx;
+					bandCtx.cursorPosition = -1;
+					bandCtx.clip = QRectF(ml.bandRect).translated(
+						xOffset,
+						yOffset);
+					p.translate(-xOffset, -yOffset);
+					docLayout->draw(&p, bandCtx);
+				}
+				p.restore();
+			};
+			auto runs = ml.runs;
+			std::sort(runs.begin(), runs.end(), [](const auto &a, const auto &b) {
+				return a.rect.left() < b.rect.left();
+			});
+			const auto band = QRectF(ml.bandRect);
+			auto from = band.left();
+			for (const auto &run : runs) {
+				drawText(
+					QRectF(from, band.top(), run.rect.left() - from, band.height()),
+					QPointF(),
+					1.);
+				from = std::max(from, run.rect.right());
+			}
+			drawText(
+				QRectF(from, band.top(), band.right() - from, band.height()),
+				QPointF(),
+				1.);
+			for (const auto &run : runs) {
+				drawText(run.rect, run.offset, run.opacity);
+			}
+
 			p.save();
 			p.setClipRect(clipRect.intersected(ml.bandRect), Qt::IntersectClip);
-			p.setPen(defaultPenColor);
-			localLayout.draw(&p, QPointF(origin.x() + dx, origin.y() + line.y() + dy));
 			// This band was excluded from the document's native cursor pass.
 			if (ctx.cursorPosition >= 0 && cursor.block() == ml.block) {
 				const auto inBlock = cursor.positionInBlock();
@@ -4041,82 +4847,15 @@ bool TextEditAnimator::handlePaint(QPaintEvent *e, bool hasPreedit) {
 		scheduleHideOverlay();
 	}
 
-	auto caretDelay = crl::time(-1);
 	if (config.cursorEnabled) {
-		const auto cursorActive = focused
-			&& _edit->isEnabled()
-			&& !cursor.hasSelection()
-			&& !_selection.isShown();
-		auto targetRect = QRectF();
-		auto cellWidth = qreal(8.);
-		auto isRtl = false;
-
-		if (cursorActive) {
-			const auto pos = cursor.position();
-			const auto block = doc->findBlock(pos);
-			const auto layout = block.isValid() ? block.layout() : nullptr;
-			const auto posInBlock = pos - block.position();
-			const auto line = (layout && layout->lineCount() > 0)
-				? layout->lineForTextPosition(posInBlock)
-				: QTextLine();
-			if (line.isValid()) {
-				const auto blockRect = docLayout->blockBoundingRect(block);
-				const auto origin = blockRect.topLeft() + shift;
-				const auto cx = origin.x() + line.cursorToX(posInBlock);
-				const auto top = origin.y() + line.y();
-				targetRect = QRectF(cx, top, 1., std::max(qreal(1.), line.height()));
-
-				const auto blockText = block.text();
-				const auto fm = QFontMetricsF(_edit->font());
-				const auto fallbackW = std::max(qreal(6.), fm.horizontalAdvance(u'o'));
-				cellWidth = fallbackW;
-				if (posInBlock < blockText.size()) {
-					auto finder = QTextBoundaryFinder(QTextBoundaryFinder::Grapheme, blockText);
-					finder.setPosition(posInBlock);
-					auto next = int(finder.toNextBoundary());
-					if (next <= posInBlock || next > blockText.size()) {
-						next = posInBlock + 1;
-					}
-					if (next <= line.textStart() + line.textLength()) {
-						const auto nextX = line.cursorToX(next);
-						const auto curX = line.cursorToX(posInBlock);
-						isRtl = (nextX < curX);
-						const auto w = std::abs(nextX - curX);
-						if (w > 0.5) {
-							cellWidth = std::max(fallbackW * 0.5, w);
-						}
-					}
-				}
-			} else {
-				const auto cr = _edit->cursorRect();
-				targetRect = QRectF(cr.left(), cr.top(), 1., std::max(1, cr.height()));
-				cellWidth = std::max(qreal(6.), QFontMetricsF(_edit->font()).horizontalAdvance(u'o'));
-			}
-		}
-
-		const auto windowActive = preview
-			|| (_edit->window() && _edit->window()->isActiveWindow());
-		caretDelay = _caret.draw(
-			p,
-			config,
-			targetRect,
-			cellWidth,
-			_edit->palette().color(QPalette::Text),
-			st::windowBgActive->c,
-			cursor.position(),
-			isRtl,
-			cursorActive,
-			windowActive,
-			qreal(0.),
-			qreal(vp->width()),
-			now);
+		_caret.paintOver(p);
 	}
 
 	_lastCaretDelay = caretDelay;
 	_nextCaretPaintTime = (caretDelay > 0) ? (now + caretDelay) : 0;
 	_lastSelectionDelay = selectionDelay;
 	_nextSelectionPaintTime = (selectionDelay > 0) ? (now + selectionDelay) : 0;
-	const auto nextDelay = hasOverlay
+	const auto nextDelay = (hasOverlay || flowing)
 		? crl::time(0)
 		: CombineDelays(caretDelay, selectionDelay);
 	syncTimers(nextDelay);
@@ -4227,7 +4966,7 @@ void LineEditAnimator::pruneGhosts(
 	if (_ghosts.empty()) {
 		return;
 	}
-	const auto duration = crl::time(std::max(1, config.durationMs));
+	const auto duration = GhostDuration(config);
 	for (auto i = int(_ghosts.size()) - 1; i >= 0; --i) {
 		const auto &g = _ghosts[i];
 		const auto expired = (g.wipeDuration > 0)
@@ -4303,6 +5042,7 @@ void LineEditAnimator::stepAnimation() {
 		_glyphs.clear();
 		_ghosts.clear();
 		_particles.clear();
+		clearTail();
 		_caret.reset();
 		_selection.reset();
 		syncTimers(-1);
@@ -4325,6 +5065,7 @@ void LineEditAnimator::stepAnimation() {
 			_glyphs.erase(_glyphs.begin() + i);
 		}
 	}
+	const auto flowing = (_tailStart >= 0);
 	pruneGhosts(config, now);
 	_particles.step(now);
 	const auto glyphsExpired = (_glyphs.size() != prevGlyphCount);
@@ -4344,7 +5085,7 @@ void LineEditAnimator::stepAnimation() {
 	const auto selDue = (_lastSelectionDelay == 0)
 		|| (_lastSelectionDelay > 0 && now >= _nextSelectionPaintTime);
 
-	if (glyphsExpired || (!useOverlay && (hasOverlay || hadInlineChange)) || caretDue || selDue) {
+	if (flowing || glyphsExpired || (!useOverlay && (hasOverlay || hadInlineChange)) || caretDue || selDue) {
 		_edit->update();
 	}
 	if (useOverlay) {
@@ -4356,7 +5097,7 @@ void LineEditAnimator::stepAnimation() {
 			scheduleHideOverlay();
 		}
 	}
-	if (!hasOverlay && !caretDue && !selDue) {
+	if (!flowing && !hasOverlay && !caretDue && !selDue) {
 		const auto remaining = CombineDelays(
 			RemainingWakeDelay(_lastCaretDelay, _nextCaretPaintTime, now),
 			RemainingWakeDelay(_lastSelectionDelay, _nextSelectionPaintTime, now));
@@ -4563,27 +5304,102 @@ void LineEditAnimator::spawnGlyphs(
 	if (end - start > kMaxAnimatedPasteLength) {
 		return;
 	}
-	auto pos = start;
-	while (pos < end && int(_glyphs.size()) < kMaxAnimatingGlyphs) {
+	auto ranges = std::vector<CharRange>();
+	for (auto pos = start; pos < end;) {
 		finder.setPosition(pos);
 		auto next = int(finder.toNextBoundary());
 		if (next <= pos || next > end) {
 			next = std::min(pos + 1, end);
 		}
 		if (!IsBlankCluster(text, pos, next)) {
-			_glyphs.push_back(AnimatingGlyph{
-				.start = pos,
-				.end = next,
-				.startTime = now,
-			});
+			ranges.push_back({ pos, next });
 		}
 		pos = next;
+	}
+	const auto count = int(ranges.size());
+	for (auto i = 0; i < count; ++i) {
+		if (int(_glyphs.size()) >= kMaxAnimatingGlyphs) {
+			break;
+		}
+		const auto &range = ranges[i];
+		_glyphs.push_back(AnimatingGlyph{
+			.start = range.start,
+			.end = range.end,
+			.startTime = now + WaveDelay(i, count),
+		});
+	}
+}
+
+void LineEditAnimator::clearTail() {
+	_tailStart = -1;
+	_tailShift = 0.;
+	_tailFrame = 0;
+}
+
+void LineEditAnimator::moveTail(
+		const QString &wasText,
+		const QString &nowText,
+		int wasPosition,
+		int nowPosition) {
+	if (nowPosition >= nowText.size()
+		|| NeedsNativeSelection(wasText)
+		|| NeedsNativeSelection(nowText)) {
+		clearTail();
+		return;
+	}
+	const auto offset = [&](const QString &text, int position) {
+		auto layout = QTextLayout(text, _edit->font());
+		auto line = QTextLine();
+		auto metrics = LineEditLayoutMetrics();
+		auto hscroll = _hscroll;
+		BuildLineEditLayout(
+			_edit,
+			text,
+			_lastTextMargins,
+			layout,
+			line,
+			metrics,
+			hscroll,
+			false);
+		return line.isValid() ? line.cursorToX(position) : 0.;
+	};
+	const auto kept = (_tailStart >= 0 && wasPosition >= _tailStart)
+		? _tailShift
+		: 0.;
+	_tailLeft = offset(nowText, nowPosition);
+	_tailShift = offset(wasText, wasPosition) + kept - _tailLeft;
+	if (std::abs(_tailShift) < kFlowSettle) {
+		clearTail();
+		return;
+	}
+	if (_tailStart < 0) {
+		_tailFrame = 0;
+	}
+	_tailStart = nowPosition;
+}
+
+void LineEditAnimator::advanceTail(
+		const TextAnimationConfig &config,
+		crl::time now) {
+	if (_tailStart < 0) {
+		return;
+	}
+	const auto elapsed = _tailFrame
+		? std::clamp(float64(now - _tailFrame), 0., 50.)
+		: 0.;
+	_tailFrame = now;
+	_tailShift *= std::pow(
+		1. - kFlowFollow,
+		elapsed / 16. * 300. / std::max(1, config.durationMs));
+	if (std::abs(_tailShift) < kFlowSettle) {
+		clearTail();
 	}
 }
 
 void LineEditAnimator::onTextChanged(const QString &text) {
 	if (text.isEmpty()) {
 		_glyphs.clear();
+		clearTail();
 		if (!hasOverlayContent()) {
 			hideOverlay();
 		}
@@ -4603,6 +5419,7 @@ void LineEditAnimator::onTextEdited(
 			_selection.reset();
 			hideOverlay();
 		}
+		clearTail();
 		return;
 	}
 	if (nowText == wasText) {
@@ -4613,6 +5430,12 @@ void LineEditAnimator::onTextEdited(
 	shiftGlyphs(diff.pos, diff.removed, diff.added);
 
 	const auto now = crl::now();
+	advanceTail(config, now);
+	moveTail(
+		wasText,
+		nowText,
+		diff.pos + diff.removed,
+		diff.pos + diff.added);
 	if (diff.removed > 0
 		&& diff.removed <= kMaxAnimatedDeletionLength
 		&& (config.ghosts || config.particles)) {
@@ -4672,6 +5495,16 @@ void LineEditAnimator::onTextEdited(
 				}
 				pos = next;
 			}
+			auto incoming = IncomingText();
+			if (_tailStart >= 0 && _tailShift > 0.) {
+				incoming.to = oldMetrics.topLeft.x() + _tailLeft;
+				incoming.from = incoming.to + _tailShift;
+				incoming.row = QRectF(
+					incoming.to,
+					top,
+					_tailShift,
+					oldMetrics.lineHeight);
+			}
 			if (!cells.empty()) {
 				SpawnDeletionEffects(
 					_ghosts,
@@ -4679,14 +5512,21 @@ void LineEditAnimator::onTextEdited(
 					config,
 					std::move(cells),
 					QRectF(oldMetrics.contentRect),
+					incoming,
 					diff.added > 0,
 					now);
 			}
 		}
 	}
 
-	if (diff.added > 0 && diff.added <= kMaxAnimatedPasteLength) {
-		spawnGlyphs(nowText, diff.pos, diff.pos + diff.added, now);
+	if (diff.added > 0) {
+		// Only the end of a long paste is visible in a single line.
+		const auto till = diff.pos + diff.added;
+		spawnGlyphs(
+			nowText,
+			std::max(diff.pos, till - kMaxAnimatedPasteLength + 2),
+			till,
+			now);
 	}
 	if (diff.added > 0) {
 		_caret.onTyped(nowText, diff.pos, diff.pos + diff.added, now);
@@ -4700,6 +5540,9 @@ void LineEditAnimator::onTextEdited(
 	if (hasOverlayContent()) {
 		_lastPaintNow = now;
 		syncOverlay();
+		repaintEdit();
+		syncTimers(0);
+	} else if (_tailStart >= 0) {
 		repaintEdit();
 		syncTimers(0);
 	} else if (config.cursorEnabled || config.liquidSelection) {
@@ -4717,6 +5560,7 @@ bool LineEditAnimator::wantsCustomPaint(bool hasPreedit) {
 		_glyphs.clear();
 		_ghosts.clear();
 		_particles.clear();
+		clearTail();
 		_selection.reset();
 		_caret.reset();
 		syncTimers(-1);
@@ -4724,6 +5568,7 @@ bool LineEditAnimator::wantsCustomPaint(bool hasPreedit) {
 		return false;
 	}
 	return config.cursorEnabled
+		|| (_tailStart >= 0)
 		|| hasOverlayContent()
 		|| (config.liquidSelection
 			&& (_edit->hasSelectedText() || _selection.isShown()));
@@ -4815,6 +5660,7 @@ void LineEditAnimator::paint(
 		}
 	}
 	pruneGhosts(config, now);
+	advanceTail(config, now);
 	_particles.step(now);
 
 	auto layout = QTextLayout(text, _edit->font());
@@ -4882,8 +5728,11 @@ void LineEditAnimator::paint(
 		}
 		const auto x0 = line.cursorToX(g.start);
 		const auto x1 = line.cursorToX(g.end);
-		const auto left = topLeft.x() + std::min(x0, x1);
-		const auto right = topLeft.x() + std::max(x0, x1);
+		const auto flow = (_tailStart >= 0 && g.start >= _tailStart)
+			? _tailShift
+			: 0.;
+		const auto left = topLeft.x() + std::min(x0, x1) + flow;
+		const auto right = topLeft.x() + std::max(x0, x1) + flow;
 		const auto top = topLeft.y() + line.y();
 		const auto newRect = QRectF(
 			left,
@@ -4940,39 +5789,6 @@ void LineEditAnimator::paint(
 	} else if (_selection.isShown()) {
 		_selection.reset();
 	}
-	layout.draw(&p, topLeft, selections, paintClip);
-	p.restore();
-
-	const auto useOverlay = (_overlay && _overlay->isVisible());
-	const auto hasOverlay = hasOverlayContent();
-	if (hasOverlay) {
-		if (!useOverlay) {
-			p.save();
-			auto inlineClip = _edit->rect().intersected(clipRect);
-			if (_hscroll > 0) {
-				inlineClip.setLeft(std::max(inlineClip.left(), r.left()));
-			}
-			if (metrics.widthUsed - _hscroll > metrics.lineRect.width() + 1) {
-				inlineClip.setRight(std::min(inlineClip.right(), r.right()));
-			}
-			p.setClipRect(inlineClip, Qt::IntersectClip);
-			PaintGhosts(p, _ghosts, config, dpr, now);
-			PaintLineEditGlyphs(
-				p,
-				metrics,
-				_glyphs,
-				config,
-				dpr,
-				now);
-			_particles.paint(p);
-			p.restore();
-		}
-	} else if (useOverlay) {
-		scheduleHideOverlay();
-	}
-
-	p.setClipRect(paintClip, Qt::IntersectClip);
-
 	auto caretDelay = crl::time(-1);
 	if (config.cursorEnabled) {
 		const auto cursorActive = focused
@@ -5008,8 +5824,7 @@ void LineEditAnimator::paint(
 		}
 
 		const auto windowActive = _edit->window() && _edit->window()->isActiveWindow();
-		caretDelay = _caret.draw(
-			p,
+		caretDelay = _caret.advance(
 			config,
 			targetRect,
 			cellWidth,
@@ -5022,6 +5837,60 @@ void LineEditAnimator::paint(
 			qreal(r.left()),
 			qreal(r.right() + 1),
 			now);
+		_caret.paintUnder(p, now);
+	}
+	if (_tailStart >= 0 && line.isValid()) {
+		const auto shift = std::round(_tailShift * dpr) / dpr;
+		const auto edge = topLeft.x() + line.cursorToX(_tailStart);
+		p.save();
+		p.setClipRect(
+			QRectF(r.left(), r.top(), edge - r.left(), r.height()),
+			Qt::IntersectClip);
+		layout.draw(&p, topLeft, selections);
+		p.restore();
+		p.save();
+		p.setClipRect(
+			QRectF(edge + shift, r.top(), r.right() + 1 - edge - shift, r.height()),
+			Qt::IntersectClip);
+		layout.draw(&p, topLeft + QPointF(shift, 0.), selections);
+		p.restore();
+	} else {
+		layout.draw(&p, topLeft, selections, paintClip);
+	}
+	p.restore();
+
+	const auto useOverlay = (_overlay && _overlay->isVisible());
+	const auto hasOverlay = hasOverlayContent();
+	if (hasOverlay) {
+		if (!useOverlay) {
+			p.save();
+			auto inlineClip = _edit->rect().intersected(clipRect);
+			if (_hscroll > 0) {
+				inlineClip.setLeft(std::max(inlineClip.left(), r.left()));
+			}
+			if (metrics.widthUsed - _hscroll > metrics.lineRect.width() + 1) {
+				inlineClip.setRight(std::min(inlineClip.right(), r.right()));
+			}
+			p.setClipRect(inlineClip, Qt::IntersectClip);
+			PaintGhosts(p, _ghosts, config, dpr, now);
+			PaintLineEditGlyphs(
+				p,
+				metrics,
+				_glyphs,
+				config,
+				dpr,
+				now);
+			_particles.paint(p);
+			p.restore();
+		}
+	} else if (useOverlay) {
+		scheduleHideOverlay();
+	}
+
+	p.setClipRect(paintClip, Qt::IntersectClip);
+
+	if (config.cursorEnabled) {
+		_caret.paintOver(p);
 	} else if (focused
 		&& _edit->isEnabled()
 		&& !hasSel
@@ -5036,7 +5905,7 @@ void LineEditAnimator::paint(
 	_nextCaretPaintTime = (caretDelay > 0) ? (now + caretDelay) : 0;
 	_lastSelectionDelay = selectionDelay;
 	_nextSelectionPaintTime = (selectionDelay > 0) ? (now + selectionDelay) : 0;
-	const auto nextDelay = hasOverlay
+	const auto nextDelay = (hasOverlay || _tailStart >= 0)
 		? crl::time(0)
 		: CombineDelays(caretDelay, selectionDelay);
 	syncTimers(nextDelay);

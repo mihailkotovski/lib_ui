@@ -72,6 +72,7 @@ struct GhostGlyph {
 	qreal fontSize = 14.;
 	crl::time startTime = 0;
 	crl::time wipeDuration = 0;
+	bool wipeBack = false;
 	bool still = false;
 	bool isEmoji = false;
 	QPixmap emojiPixmap;
@@ -90,7 +91,6 @@ struct DeletionParticle {
 	qreal life = 1.;
 	qreal size = 2.;
 	qreal rotation = 0.;
-	qreal stretch = 1.;
 	qreal flicker = 0.;
 	qreal flickerPhase = 0.;
 	qreal time = 0.;
@@ -109,6 +109,10 @@ struct DeletionParticle {
 	qreal turbulenceFy = 0.1;
 	qreal turbulencePx = 0.;
 	qreal turbulencePy = 0.;
+	qreal terminal = 0.;
+	qreal flip = 0.;
+	qreal flipSpeed = 0.;
+	qreal shade = 0.;
 	qreal minX = 0.;
 	qreal maxX = 0.;
 	qreal maxY = 0.;
@@ -117,6 +121,7 @@ struct DeletionParticle {
 	QString text;
 	QFont font;
 	int style = int(ParticleStyle::Dust);
+	int shape = 0;
 	bool bounded = false;
 };
 
@@ -138,6 +143,7 @@ public:
 	[[nodiscard]] QRect computeDirtyRect(const QPoint &originInOverlay) const;
 
 private:
+	void stepAirborne(DeletionParticle &pt, float64 scale, crl::time now);
 	[[nodiscard]] qreal rand01();
 	[[nodiscard]] qreal randRange(qreal minVal, qreal maxVal);
 
@@ -155,8 +161,7 @@ public:
 	void onErased(crl::time now);
 
 	// Returns: 0 = animate next frame, >0 = wake delay ms, <0 = idle.
-	[[nodiscard]] crl::time draw(
-		QPainter &p,
+	[[nodiscard]] crl::time advance(
 		const TextAnimationConfig &config,
 		const QRectF &targetRect,
 		qreal cellWidth,
@@ -169,8 +174,17 @@ public:
 		qreal clipMinX,
 		qreal clipMaxX,
 		crl::time now);
+	void paintUnder(QPainter &p, crl::time now) const;
+	void paintOver(QPainter &p) const;
 
 private:
+	struct Shape {
+		QRectF rect;
+		qreal radius = 0.;
+		QColor color;
+		bool visible = false;
+		bool wide = false;
+	};
 	struct TrailMark {
 		QRectF rect;
 		qreal radius = 0.;
@@ -182,7 +196,9 @@ private:
 	[[nodiscard]] float64 blinkAlpha(crl::time now);
 	[[nodiscard]] crl::time untilNextFade(crl::time now) const;
 	void rememberTrail(const QRectF &rect, qreal radius, const QColor &color, crl::time now);
-	[[nodiscard]] bool drawTrail(QPainter &p, float64 shapeAlpha, crl::time now);
+	[[nodiscard]] bool pruneTrail(crl::time now);
+	void drawTrail(QPainter &p, crl::time now) const;
+	void drawShape(QPainter &p) const;
 	void expireWaves(crl::time now, crl::time jumpDuration);
 
 	qreal _x = std::numeric_limits<qreal>::quiet_NaN();
@@ -202,6 +218,7 @@ private:
 	int _lastTargetKey = -1;
 	int _lastOffset = -1;
 	bool _focused = false;
+	Shape _shape;
 	std::array<TrailMark, kTrailCapacity> _trail{};
 	int _trailHead = 0;
 	int _trailSize = 0;
@@ -249,6 +266,50 @@ private:
 	crl::time _lastFrame = 0;
 };
 
+[[nodiscard]] float64 TextAnimationEase(int easing, float64 progress);
+[[nodiscard]] QColor TextCaretRainbowColor(const QColor &base, float64 hue);
+void PaintParticleSample(
+	QPainter &p,
+	int style,
+	const QRectF &rect,
+	const QFont &font,
+	const QColor &color);
+
+// Keeps the text around an edit moving to its new place instead of jumping.
+class TextFlow {
+public:
+	struct Run {
+		int start = 0;
+		int end = 0;
+		qreal shift = 0.;
+		crl::time fadeStart = 0;
+	};
+
+	[[nodiscard]] bool empty() const {
+		return _runs.empty();
+	}
+	[[nodiscard]] const std::vector<Run> &runs() const {
+		return _runs;
+	}
+	void clear();
+	void rebuild(
+		const std::vector<CapturedCluster> &was,
+		const std::vector<CapturedCluster> &now,
+		int pos,
+		int removed,
+		int added,
+		crl::time time);
+	void addReveal(int start, int end, crl::time time);
+	void advance(const TextAnimationConfig &config, crl::time now);
+	[[nodiscard]] qreal shiftAt(int position) const;
+
+private:
+	[[nodiscard]] const Run *find(int position) const;
+
+	std::vector<Run> _runs;
+	crl::time _lastFrame = 0;
+};
+
 class TextEditAnimator final {
 public:
 	explicit TextEditAnimator(not_null<QTextEdit*> edit);
@@ -290,6 +351,7 @@ private:
 	void measureGlyphs(const QPointF &shift, const TextAnimationConfig &config, crl::time now);
 	void ensureGlyphImage(AnimatingGlyph &glyph, qreal dpr);
 	void captureSnapshot();
+	void startReveal(crl::time now);
 	void pruneGhosts(const TextAnimationConfig &config, crl::time now);
 
 	const not_null<QTextEdit*> _edit;
@@ -298,6 +360,9 @@ private:
 	std::vector<AnimatingGlyph> _glyphs;
 	std::vector<GhostGlyph> _ghosts;
 	std::vector<CapturedCluster> _snapshot;
+	TextFlow _flow;
+	int _revealFrom = -1;
+	int _revealTill = -1;
 	ParticleSystem _particles;
 	SmoothCaret _caret;
 	LiquidSelection _selection;
@@ -354,9 +419,20 @@ private:
 	void shiftGlyphs(int pos, int removed, int added);
 	void spawnGlyphs(const QString &text, int from, int till, crl::time now);
 	void pruneGhosts(const TextAnimationConfig &config, crl::time now);
+	void moveTail(
+		const QString &wasText,
+		const QString &nowText,
+		int wasPosition,
+		int nowPosition);
+	void clearTail();
+	void advanceTail(const TextAnimationConfig &config, crl::time now);
 
 	const not_null<QLineEdit*> _edit;
 	int _hscroll = 0;
+	int _tailStart = -1;
+	qreal _tailShift = 0.;
+	qreal _tailLeft = 0.;
+	crl::time _tailFrame = 0;
 	QMargins _lastTextMargins;
 	std::vector<AnimatingGlyph> _glyphs;
 	std::vector<GhostGlyph> _ghosts;
