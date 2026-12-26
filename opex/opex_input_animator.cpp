@@ -1588,14 +1588,16 @@ void BuildLineEditLayout(
 	return result;
 }
 
-void PaintAppearingGlyph(
+void PaintGlyphMotion(
 		QPainter &p,
 		AnimatingGlyph &g,
 		const TextAnimationConfig &config,
 		qreal dpr,
-		float64 t) {
-	const auto shown = GlyphShown(config.easing, t);
-	if (shown <= 0. || g.text.isEmpty()) {
+		float64 t,
+		float64 shown,
+		float64 opacity) {
+	EnsureTextGlyphImage(g, dpr);
+	if (g.sharpImage.isNull()) {
 		return;
 	}
 	const auto eased = ApplyEasing(config.easing, t);
@@ -1625,17 +1627,16 @@ void PaintAppearingGlyph(
 		p.translate(-pivot);
 	}
 
-	if (moving || config.blur) {
-		EnsureTextGlyphImage(g, dpr);
-	}
 	const auto ascent = g.baseline - g.rect.top();
 	const auto origin = QPointF(
 		(std::round(g.rect.left() * dpr) - std::round(g.imagePad * dpr)) / dpr,
 		(std::round(g.baseline * dpr)
 			- std::round((g.imagePad + ascent) * dpr)) / dpr);
 	p.setRenderHint(QPainter::SmoothPixmapTransform);
-	if (config.blur && !g.sharpImage.isNull()) {
-		const auto blurAlpha = (1. - shown) * SmoothStep(3. * t);
+	if (config.blur) {
+		const auto blurAlpha = (1. - shown)
+			* SmoothStep(3. * t)
+			* opacity;
 		if (blurAlpha > 0.004) {
 			p.setOpacity(blurAlpha);
 			const auto &blurred = GetBlurredGlyphImage(g, shown, dpr);
@@ -1643,16 +1644,46 @@ void PaintAppearingGlyph(
 		}
 	}
 
-	p.setOpacity(shown);
-	if (moving && !g.sharpImage.isNull()) {
+	if (moving) {
+		p.setOpacity(shown * opacity);
 		p.drawImage(origin, ShiftGlyphRows(g.sharpImage, weight));
-	} else {
-		p.setRenderHint(QPainter::TextAntialiasing);
-		p.setFont(g.font);
-		p.setPen(g.color);
-		p.drawText(QPointF(g.rect.left(), g.baseline), g.text);
 	}
 	p.restore();
+}
+
+void PaintAppearingGlyph(
+		QPainter &p,
+		AnimatingGlyph &g,
+		const QRect &textClip,
+		const TextAnimationConfig &config,
+		qreal dpr,
+		float64 t) {
+	const auto shown = GlyphShown(config.easing, t);
+	if (shown <= 0. || g.text.isEmpty()) {
+		return;
+	}
+	const auto transform = config.scale || config.rotate;
+	const auto settled = transform
+		? SmoothStep((t - 0.5) / 0.4)
+		: config.slide
+		? SmoothStep((t - 0.25) / 0.45)
+		: 1.;
+	const auto motion = (transform || config.slide)
+		? (1. - settled * settled)
+		: (config.blur ? 1. : 0.);
+	if (motion > 0.) {
+		PaintGlyphMotion(p, g, config, dpr, t, shown, motion);
+	}
+	if (settled > 0.) {
+		// Keep painter opacity at one so Qt uses native subpixel text throughout.
+		const auto alpha = g.color.alphaF() * shown * settled;
+		p.save();
+		p.setClipRect(textClip, Qt::IntersectClip);
+		p.setFont(g.font);
+		p.setPen(WithAlphaF(g.color, alpha));
+		p.drawText(QPointF(g.rect.left(), g.baseline), g.text);
+		p.restore();
+	}
 }
 
 void PaintLineEditGlyphs(
@@ -1677,7 +1708,7 @@ void PaintLineEditGlyphs(
 			continue;
 		}
 		const auto t = Clamp01(float64(now - g.startTime) / float64(duration));
-		PaintAppearingGlyph(p, g, config, dpr, t);
+		PaintAppearingGlyph(p, g, metrics.contentRect, config, dpr, t);
 	}
 }
 
@@ -4294,7 +4325,7 @@ void TextEditAnimator::paintGlyphs(
 			continue;
 		}
 
-		PaintAppearingGlyph(p, g, config, dpr, t);
+		PaintAppearingGlyph(p, g, QRect(QPoint(), vpSize), config, dpr, t);
 	}
 }
 
