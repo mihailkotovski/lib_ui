@@ -349,7 +349,6 @@ private:
 	void shiftGlyphs(int pos, int removed, int added);
 	void spawnGlyphs(const QString &text, int from, int till, crl::time now);
 	void measureGlyphs(const QPointF &shift, const TextAnimationConfig &config, crl::time now);
-	void ensureGlyphImage(AnimatingGlyph &glyph, qreal dpr);
 	void captureSnapshot();
 	void startReveal(crl::time now);
 	void pruneGhosts(const TextAnimationConfig &config, crl::time now);

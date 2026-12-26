@@ -427,6 +427,13 @@ struct ParticleMix {
 	return n1 * t * t + 0.984375;
 }
 
+// A rebound can reverse motion, but should never dim a letter again.
+[[nodiscard]] float64 GlyphShown(int mode, float64 t) {
+	return (mode == int(TextAnimEasing::Linear))
+		? t
+		: SmoothStep(t * (2. - t));
+}
+
 [[nodiscard]] float64 ApplyEasing(int mode, float64 t) {
 	t = Clamp01(t);
 	switch (static_cast<TextAnimEasing>(mode)) {
@@ -439,13 +446,14 @@ struct ParticleMix {
 	case TextAnimEasing::Overshoot: {
 		constexpr auto c1 = 1.70158;
 		constexpr auto c3 = c1 + 1.;
-		const auto u = t - 1.;
+		const auto u = t * t * (2. - t) - 1.;
 		return 1. + c3 * u * u * u + c1 * u * u;
 	}
 	case TextAnimEasing::Elastic: {
 		if (t <= 0. || t >= 1.) {
 			return t;
 		}
+		t = t * t * (2. - t);
 		return std::pow(2., -10. * t)
 			* std::sin((t * 10. - 0.75) * (2. * kPi / 3.))
 			+ 1.;
@@ -453,10 +461,8 @@ struct ParticleMix {
 	case TextAnimEasing::Bounce:
 		return BounceOut(t);
 	case TextAnimEasing::Soft:
-	default: {
-		const auto inv = 1. - t;
-		return 1. - inv * inv * inv * inv * inv;
-	}
+	default:
+		return GlyphShown(mode, t);
 	}
 }
 
@@ -725,12 +731,12 @@ struct CharRange {
 			r = r.adjusted(-pad, -pad, pad, pad);
 		} else {
 			const auto eased = ApplyEasing(config.easing, t);
-			const auto clamped = Clamp01(eased);
+			const auto shown = GlyphShown(config.easing, t);
 			if (slideDist != 0.) {
 				r.translate(0., -slideDist * (1. - eased));
 			}
-			const auto blurReach = (config.blur && clamped < 1.)
-				? (std::ceil((1. - clamped) * kMaxBlurSigmaDip * 2.5 * scaleFactor) + 6.)
+			const auto blurReach = (config.blur && shown < 1.)
+				? (std::ceil((1. - shown) * kMaxBlurSigmaDip * 2.5 * scaleFactor) + 6.)
 				: 5.;
 			const auto pad = blurReach + extraTransform;
 			r = r.adjusted(-pad, -pad, pad, pad);
@@ -1561,6 +1567,94 @@ void BuildLineEditLayout(
 	return selections;
 }
 
+// Qt rounds pure translations even with SmoothPixmapTransform.
+[[nodiscard]] QImage ShiftGlyphRows(const QImage &image, int weight) {
+	if (!weight) {
+		return image;
+	}
+	auto result = QImage(image.size(), image.format());
+	result.setDevicePixelRatio(image.devicePixelRatio());
+	for (auto y = 0; y != image.height(); ++y) {
+		const auto row = reinterpret_cast<const QRgb*>(image.constScanLine(y));
+		const auto above = reinterpret_cast<const QRgb*>(
+			image.constScanLine(std::max(0, y - 1)));
+		auto out = reinterpret_cast<QRgb*>(result.scanLine(y));
+		for (auto x = 0; x != image.width(); ++x) {
+			out[x] = anim::unshifted(
+				anim::shifted(row[x]) * (256 - weight)
+				+ anim::shifted(above[x]) * weight);
+		}
+	}
+	return result;
+}
+
+void PaintAppearingGlyph(
+		QPainter &p,
+		AnimatingGlyph &g,
+		const TextAnimationConfig &config,
+		qreal dpr,
+		float64 t) {
+	const auto shown = GlyphShown(config.easing, t);
+	if (shown <= 0. || g.text.isEmpty()) {
+		return;
+	}
+	const auto eased = ApplyEasing(config.easing, t);
+	const auto transform = config.scale || config.rotate;
+	const auto moving = config.slide || transform;
+	auto weight = 0;
+	p.save();
+	if (config.slide) {
+		const auto dy = style::ConvertScaleExact(kSlideDistanceDip)
+			* (eased - 1.);
+		const auto pixels = transform ? (dy * dpr) : std::floor(dy * dpr);
+		weight = anim::interpolate(0, 256, dy * dpr - pixels);
+		p.translate(0., pixels / dpr);
+	}
+	if (transform) {
+		const auto pivot = QPointF(
+			g.rect.center().x(),
+			g.baseline - g.fontSize / 3.);
+		p.translate(pivot);
+		if (config.scale) {
+			const auto sc = std::max(0.01, eased);
+			p.scale(sc, sc);
+		}
+		if (config.rotate) {
+			p.rotate(kRotateDegrees * (1. - eased));
+		}
+		p.translate(-pivot);
+	}
+
+	if (moving || config.blur) {
+		EnsureTextGlyphImage(g, dpr);
+	}
+	const auto ascent = g.baseline - g.rect.top();
+	const auto origin = QPointF(
+		(std::round(g.rect.left() * dpr) - std::round(g.imagePad * dpr)) / dpr,
+		(std::round(g.baseline * dpr)
+			- std::round((g.imagePad + ascent) * dpr)) / dpr);
+	p.setRenderHint(QPainter::SmoothPixmapTransform);
+	if (config.blur && !g.sharpImage.isNull()) {
+		const auto blurAlpha = (1. - shown) * SmoothStep(3. * t);
+		if (blurAlpha > 0.004) {
+			p.setOpacity(blurAlpha);
+			const auto &blurred = GetBlurredGlyphImage(g, shown, dpr);
+			p.drawImage(origin, ShiftGlyphRows(blurred, weight));
+		}
+	}
+
+	p.setOpacity(shown);
+	if (moving && !g.sharpImage.isNull()) {
+		p.drawImage(origin, ShiftGlyphRows(g.sharpImage, weight));
+	} else {
+		p.setRenderHint(QPainter::TextAntialiasing);
+		p.setFont(g.font);
+		p.setPen(g.color);
+		p.drawText(QPointF(g.rect.left(), g.baseline), g.text);
+	}
+	p.restore();
+}
+
 void PaintLineEditGlyphs(
 		QPainter &p,
 		const LineEditLayoutMetrics &metrics,
@@ -1572,10 +1666,6 @@ void PaintLineEditGlyphs(
 		return;
 	}
 	const auto duration = crl::time(std::max(1, config.durationMs));
-	const auto slideDist = config.slide
-		? style::ConvertScaleExact(kSlideDistanceDip)
-		: 0.;
-
 	for (auto &g : glyphs) {
 		if (g.rect.isEmpty()
 			|| g.text.isEmpty()
@@ -1587,52 +1677,7 @@ void PaintLineEditGlyphs(
 			continue;
 		}
 		const auto t = Clamp01(float64(now - g.startTime) / float64(duration));
-		const auto eased = ApplyEasing(config.easing, t);
-		const auto clamped = Clamp01(eased);
-
-		p.save();
-		if (slideDist != 0.) {
-			p.translate(0., -slideDist * (1. - eased));
-		}
-		if (config.scale || config.rotate) {
-			const auto pivot = QPointF(g.rect.center().x(), g.baseline - g.fontSize / 3.);
-			p.translate(pivot);
-			if (config.scale) {
-				const auto sc = std::max(0.01, eased);
-				p.scale(sc, sc);
-			}
-			if (config.rotate) {
-				p.rotate(kRotateDegrees * (1. - eased));
-			}
-			p.translate(-pivot);
-		}
-
-		if (config.blur && clamped < 1.) {
-			const auto blurAlpha = (1. - clamped) * Clamp01(t * 8.);
-			if (blurAlpha > 0.015) {
-				EnsureTextGlyphImage(g, dpr);
-				if (!g.sharpImage.isNull()) {
-					const auto &blurred = GetBlurredGlyphImage(g, clamped, dpr);
-					p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-					p.setOpacity(blurAlpha);
-					p.drawImage(
-						QPointF(g.rect.left() - g.imagePad, g.rect.top() - g.imagePad),
-						blurred);
-				}
-			}
-		}
-
-		const auto sharpAlpha = config.blur
-			? ((clamped <= 0.2) ? 0. : (clamped - 0.2) / 0.8)
-			: clamped;
-		if (sharpAlpha > 0.004) {
-			p.setRenderHint(QPainter::TextAntialiasing, true);
-			p.setOpacity(sharpAlpha);
-			p.setFont(g.font);
-			p.setPen(g.color);
-			p.drawText(QPointF(g.rect.left(), g.baseline), g.text);
-		}
-		p.restore();
+		PaintAppearingGlyph(p, g, config, dpr, t);
 	}
 }
 
@@ -4183,10 +4228,6 @@ void TextEditAnimator::measureGlyphs(
 	}
 }
 
-void TextEditAnimator::ensureGlyphImage(AnimatingGlyph &glyph, qreal dpr) {
-	EnsureTextGlyphImage(glyph, dpr);
-}
-
 void TextEditAnimator::paintGlyphs(
 		QPainter &p,
 		const QPointF &shift,
@@ -4200,9 +4241,6 @@ void TextEditAnimator::paintGlyphs(
 	const auto xOffset = -shift.x();
 	const auto yOffset = -shift.y();
 	const auto duration = float64(std::max(1, config.durationMs));
-	const auto slideDist = config.slide
-		? style::ConvertScaleExact(kSlideDistanceDip)
-		: 0.;
 
 	auto hasEmoji = false;
 	for (const auto &g : _glyphs) {
@@ -4233,10 +4271,9 @@ void TextEditAnimator::paintGlyphs(
 			continue;
 		}
 		const auto t = Clamp01(float64(now - g.startTime) / duration);
-		p.save();
-
 		if (g.isEmoji && docLayout) {
-			const auto alpha = Clamp01(t * 3.);
+			p.save();
+			const auto alpha = GlyphShown(config.easing, t);
 			const auto center = g.rect.center();
 			p.translate(center);
 			if (config.scale) {
@@ -4257,51 +4294,7 @@ void TextEditAnimator::paintGlyphs(
 			continue;
 		}
 
-		const auto eased = ApplyEasing(config.easing, t);
-		const auto clamped = Clamp01(eased);
-		if (slideDist != 0.) {
-			p.translate(0., -slideDist * (1. - eased));
-		}
-		if (config.scale || config.rotate) {
-			const auto pivot = QPointF(g.rect.center().x(), g.baseline - g.fontSize / 3.);
-			p.translate(pivot);
-			if (config.scale) {
-				const auto sc = std::max(0.01, eased);
-				p.scale(sc, sc);
-			}
-			if (config.rotate) {
-				p.rotate(kRotateDegrees * (1. - eased));
-			}
-			p.translate(-pivot);
-		}
-
-		if (config.blur && clamped < 1.) {
-			const auto blurAlpha = (1. - clamped) * Clamp01(t * 8.);
-			if (blurAlpha > 0.015) {
-				ensureGlyphImage(g, dpr);
-				if (!g.sharpImage.isNull()) {
-					const auto &blurred = GetBlurredGlyphImage(g, clamped, dpr);
-					p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-					p.setOpacity(blurAlpha);
-					p.drawImage(
-						QPointF(g.rect.left() - g.imagePad, g.rect.top() - g.imagePad),
-						blurred);
-				}
-			}
-		}
-
-		const auto sharpAlpha = config.blur
-			? ((clamped <= 0.2) ? 0. : (clamped - 0.2) / 0.8)
-			: clamped;
-		if (sharpAlpha > 0.004 && !g.text.isEmpty()) {
-			p.setRenderHint(QPainter::TextAntialiasing, true);
-			p.setOpacity(sharpAlpha);
-			p.setFont(g.font);
-			p.setPen(g.color);
-			p.drawText(QPointF(g.rect.left(), g.baseline), g.text);
-		}
-
-		p.restore();
+		PaintAppearingGlyph(p, g, config, dpr, t);
 	}
 }
 
