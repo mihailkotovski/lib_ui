@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace Opex {
 namespace {
@@ -163,8 +164,8 @@ constexpr auto kMaxOutlineSampleCells = 24;
 	return result;
 }
 
-[[nodiscard]] bool PaintsOnDark() {
-	return st::windowBg->c.lightnessF() < 0.5;
+[[nodiscard]] bool PaintsOnDark(const QColor &textColor) {
+	return textColor.lightnessF() >= 0.5;
 }
 
 enum SnowShape : int {
@@ -233,9 +234,9 @@ enum SakuraShape : int {
 	return (shape == kSnowFern) ? fern : (shape == kSnowPlate) ? plate : star;
 }
 
-[[nodiscard]] QColor SnowColor(qreal shade) {
+[[nodiscard]] QColor SnowColor(qreal shade, bool dark) {
 	// Pale flakes vanish on a light field, so there they turn icy blue.
-	return PaintsOnDark()
+	return dark
 		? MixColor(QColor(0xFF, 0xFF, 0xFF), QColor(0xB4, 0xDC, 0xFF), shade)
 		: MixColor(QColor(0x3E, 0x97, 0xDC), QColor(0x8C, 0xC8, 0xF2), shade);
 }
@@ -245,7 +246,7 @@ void PaintSnowflake(
 		const DeletionParticle &pt,
 		qreal size,
 		float64 alpha) {
-	const auto color = SnowColor(pt.shade);
+	const auto color = SnowColor(pt.shade, PaintsOnDark(pt.color));
 	if (pt.shape == kSnowPowder) {
 		const auto radius = size * 0.5;
 		p.setPen(Qt::NoPen);
@@ -277,7 +278,7 @@ void PaintSakura(
 		const DeletionParticle &pt,
 		qreal size,
 		float64 alpha) {
-	const auto dark = PaintsOnDark();
+	const auto dark = PaintsOnDark(pt.color);
 	const auto turn = std::cos(pt.flip);
 	const auto base = MixColor(
 		dark ? QColor(0xF2, 0x86, 0xAE) : QColor(0xE2, 0x5C, 0x8C),
@@ -600,15 +601,17 @@ void EnsureTextGlyphImage(Glyph &glyph, qreal dpr) {
 		return;
 	}
 	const auto pad = MaxBlurPadLogical();
-	const auto logicalW = int(std::ceil(glyph.rect.width())) + pad * 2;
-	const auto logicalH = int(std::ceil(glyph.rect.height())) + pad * 2;
-	if (logicalW <= 0 || logicalH <= 0) {
+	const auto padPx = int(std::ceil(pad * dpr));
+	const auto leftPx = glyph.rect.left() * dpr;
+	const auto topPx = glyph.rect.top() * dpr;
+	const auto fracXPx = leftPx - std::floor(leftPx);
+	const auto baseInImgPx = padPx + (glyph.baseline * dpr - std::floor(topPx));
+	const auto imgW = int(std::ceil(glyph.rect.width() * dpr)) + padPx * 2 + 2;
+	const auto imgH = int(std::ceil(glyph.rect.height() * dpr)) + padPx * 2 + 2;
+	if (imgW <= 0 || imgH <= 0) {
 		return;
 	}
-	auto img = QImage(
-		int(std::ceil(logicalW * dpr)),
-		int(std::ceil(logicalH * dpr)),
-		QImage::Format_ARGB32_Premultiplied);
+	auto img = QImage(imgW, imgH, QImage::Format_ARGB32_Premultiplied);
 	img.setDevicePixelRatio(dpr);
 	img.fill(Qt::transparent);
 	{
@@ -617,7 +620,7 @@ void EnsureTextGlyphImage(Glyph &glyph, qreal dpr) {
 		gp.setFont(glyph.font);
 		gp.setPen(glyph.color);
 		gp.drawText(
-			QPointF(pad, pad + (glyph.baseline - glyph.rect.top())),
+			QPointF((padPx + fracXPx) / dpr, baseInImgPx / dpr),
 			glyph.text);
 	}
 	glyph.sharpImage = std::move(img);
@@ -625,6 +628,14 @@ void EnsureTextGlyphImage(Glyph &glyph, qreal dpr) {
 	glyph.imageDpr = dpr;
 	glyph.imagePad = pad;
 	glyph.cachedBlurKey = -1;
+}
+
+template <typename Glyph>
+[[nodiscard]] QPointF TextGlyphImageOrigin(const Glyph &glyph, qreal dpr) {
+	const auto padPx = int(std::ceil(glyph.imagePad * dpr));
+	return QPointF(
+		(std::floor(glyph.rect.left() * dpr) - padPx) / dpr,
+		(std::floor(glyph.rect.top() * dpr) - padPx) / dpr);
 }
 
 template <typename Glyph>
@@ -716,7 +727,9 @@ struct CharRange {
 		? style::ConvertScaleExact(kSlideDistanceDip)
 		: 0.;
 	const auto scaleFactor = style::Scale() / 100.;
-	const auto extraTransform = (config.scale || config.rotate) ? 10. : 4.;
+	const auto extraTransform = ((config.scale || config.rotate) ? 10. : 4.)
+		* scaleFactor;
+	const auto baseReach = 5. * scaleFactor;
 	auto unionRect = QRectF();
 
 	for (const auto &g : glyphs) {
@@ -733,11 +746,13 @@ struct CharRange {
 			const auto eased = ApplyEasing(config.easing, t);
 			const auto shown = GlyphShown(config.easing, t);
 			if (slideDist != 0.) {
-				r.translate(0., -slideDist * (1. - eased));
+				r = r.translated(0., -slideDist * (1. - eased)).united(g.rect);
 			}
 			const auto blurReach = (config.blur && shown < 1.)
-				? (std::ceil((1. - shown) * kMaxBlurSigmaDip * 2.5 * scaleFactor) + 6.)
-				: 5.;
+				? std::max(
+					baseReach,
+					std::ceil((1. - shown) * kMaxBlurSigmaDip * 2.5 * scaleFactor) + 6.)
+				: baseReach;
 			const auto pad = blurReach + extraTransform;
 			r = r.adjusted(-pad, -pad, pad, pad);
 		}
@@ -908,9 +923,7 @@ void PaintGhosts(
 					const auto &blurred = GetBlurredGlyphImage(g, shown, dpr);
 					p.setRenderHint(QPainter::SmoothPixmapTransform, true);
 					p.setOpacity(blurAlpha);
-					p.drawImage(
-						QPointF(g.rect.left() - g.imagePad, g.rect.top() - g.imagePad),
-						blurred);
+					p.drawImage(TextGlyphImageOrigin(g, dpr), blurred);
 				}
 			}
 			sharpFade *= shown;
@@ -1594,13 +1607,13 @@ void PaintGlyphMotion(
 		const TextAnimationConfig &config,
 		qreal dpr,
 		float64 t,
+		float64 eased,
 		float64 shown,
 		float64 opacity) {
 	EnsureTextGlyphImage(g, dpr);
 	if (g.sharpImage.isNull()) {
 		return;
 	}
-	const auto eased = ApplyEasing(config.easing, t);
 	const auto transform = config.scale || config.rotate;
 	const auto moving = config.slide || transform;
 	auto weight = 0;
@@ -1627,11 +1640,7 @@ void PaintGlyphMotion(
 		p.translate(-pivot);
 	}
 
-	const auto ascent = g.baseline - g.rect.top();
-	const auto origin = QPointF(
-		(std::round(g.rect.left() * dpr) - std::round(g.imagePad * dpr)) / dpr,
-		(std::round(g.baseline * dpr)
-			- std::round((g.imagePad + ascent) * dpr)) / dpr);
+	const auto origin = TextGlyphImageOrigin(g, dpr);
 	p.setRenderHint(QPainter::SmoothPixmapTransform);
 	if (config.blur) {
 		const auto blurAlpha = (1. - shown)
@@ -1663,16 +1672,38 @@ void PaintAppearingGlyph(
 		return;
 	}
 	const auto transform = config.scale || config.rotate;
-	const auto settled = transform
-		? SmoothStep((t - 0.5) / 0.4)
-		: config.slide
-		? SmoothStep((t - 0.25) / 0.45)
-		: 1.;
-	const auto motion = (transform || config.slide)
+	const auto moving = config.slide || transform;
+	const auto eased = moving ? ApplyEasing(config.easing, t) : 1.;
+	// Hand off to native ClearType text while blur still masks edge changes on
+	// monotonic curves, and only after rebounds finish on spring/bounce curves.
+	const auto settled = [&] {
+		if (!moving) {
+			return 1.;
+		}
+		switch (static_cast<TextAnimEasing>(config.easing)) {
+		case TextAnimEasing::Linear:
+			return SmoothStep((t - 0.78) / 0.22);
+		case TextAnimEasing::Overshoot:
+			return SmoothStep((t - 0.75) / 0.23);
+		case TextAnimEasing::Elastic:
+			return transform
+				? SmoothStep((t - 0.55) / 0.35)
+				: SmoothStep((t - 0.50) / 0.28);
+		case TextAnimEasing::Bounce:
+			return SmoothStep((t - 0.84) / 0.16);
+		case TextAnimEasing::Soft:
+		case TextAnimEasing::Smooth:
+		default:
+			return transform
+				? SmoothStep((t - 0.50) / 0.40)
+				: SmoothStep((t - 0.25) / 0.45);
+		}
+	}();
+	const auto motion = moving
 		? (1. - settled * settled)
 		: (config.blur ? 1. : 0.);
 	if (motion > 0.) {
-		PaintGlyphMotion(p, g, config, dpr, t, shown, motion);
+		PaintGlyphMotion(p, g, config, dpr, t, eased, shown, motion);
 	}
 	if (settled > 0.) {
 		// Keep painter opacity at one so Qt uses native subpixel text throughout.
@@ -4631,6 +4662,7 @@ bool TextEditAnimator::handlePaint(QPaintEvent *e, bool hasPreedit) {
 			bandFor(block, line).masked = true;
 		}
 	}
+	auto excludeBounds = QRectF(clipRect);
 	for (const auto &run : _flow.runs()) {
 		const auto block = doc->findBlock(run.start);
 		const auto layout = block.isValid() ? block.layout() : nullptr;
@@ -4659,15 +4691,19 @@ bool TextEditAnimator::handlePaint(QPaintEvent *e, bool hasPreedit) {
 		const auto snap = [&](qreal value) {
 			return std::round(value * dpr) / dpr;
 		};
+		const auto offset = QPointF(
+			snap(run.shift),
+			snap(-style::ConvertScaleExact(kFlowLiftDip) * (1. - shown)));
+		excludeBounds = excludeBounds.united(QRectF(clipRect).translated(-offset));
 		band.runs.push_back({
 			.rect = QRectF(
 				left,
 				band.bandRect.top(),
-				(till >= lineEnd) ? (vp->width() + std::abs(run.shift)) : (right - left),
+				(till >= lineEnd)
+					? (std::max(right, qreal(vp->width()) + std::abs(run.shift)) - left)
+					: (right - left),
 				band.bandRect.height()),
-			.offset = QPointF(
-				snap(run.shift),
-				snap(-style::ConvertScaleExact(kFlowLiftDip) * (1. - shown))),
+			.offset = offset,
 			.opacity = shown,
 		});
 	}
@@ -4678,7 +4714,7 @@ bool TextEditAnimator::handlePaint(QPaintEvent *e, bool hasPreedit) {
 		for (const auto &r : fallbackExclude) {
 			exclude.addRect(r);
 		}
-		textExclude.addRect(QRectF(clipRect));
+		textExclude.addRect(excludeBounds);
 		textExclude = textExclude.subtracted(exclude.simplified());
 	}
 
@@ -4709,86 +4745,94 @@ bool TextEditAnimator::handlePaint(QPaintEvent *e, bool hasPreedit) {
 			if (!line.isValid()) {
 				continue;
 			}
-			const auto blockPos = ml.block.position();
-			const auto lineStart = line.textStart();
-			const auto lineLen = line.textLength();
-			const auto lineEnd = lineStart + lineLen;
-			const auto lineText = ml.block.text().mid(lineStart, lineLen);
-
-			auto formats = QVector<QTextLayout::FormatRange>();
-			for (auto it = ml.block.begin(); !it.atEnd(); ++it) {
-				const auto frag = it.fragment();
-				if (!frag.isValid()) {
-					continue;
-				}
-				const auto fStart = frag.position() - blockPos;
-				const auto fEnd = fStart + frag.length();
-				const auto ovStart = std::max(fStart, lineStart);
-				const auto ovEnd = std::min(fEnd, lineEnd);
-				if (ovStart < ovEnd) {
-					auto range = QTextLayout::FormatRange();
-					range.start = ovStart - lineStart;
-					range.length = ovEnd - ovStart;
-					range.format = frag.charFormat();
-					formats.append(range);
-				}
-			}
-			for (const auto &extra : blockLayout->formats()) {
-				const auto ovStart = std::max(extra.start, lineStart);
-				const auto ovEnd = std::min(extra.start + extra.length, lineEnd);
-				if (ovStart < ovEnd) {
-					auto range = QTextLayout::FormatRange();
-					range.start = ovStart - lineStart;
-					range.length = ovEnd - ovStart;
-					range.format = extra.format;
-					formats.append(range);
-				}
-			}
-			for (const auto &sel : ctx.selections) {
-				const auto sStart = sel.cursor.selectionStart() - blockPos;
-				const auto sEnd = sel.cursor.selectionEnd() - blockPos;
-				const auto ovStart = std::max(sStart, lineStart);
-				const auto ovEnd = std::min(sEnd, lineEnd);
-				if (ovStart < ovEnd) {
-					auto range = QTextLayout::FormatRange();
-					range.start = ovStart - lineStart;
-					range.length = ovEnd - ovStart;
-					range.format = sel.format;
-					formats.append(range);
-				}
-			}
-			for (const auto &hr : hiddenRanges) {
-				const auto hStart = hr.start - blockPos;
-				const auto hEnd = hr.end - blockPos;
-				const auto ovStart = std::max(hStart, lineStart);
-				const auto ovEnd = std::min(hEnd, lineEnd);
-				if (ovStart < ovEnd) {
-					auto range = QTextLayout::FormatRange();
-					range.start = ovStart - lineStart;
-					range.length = ovEnd - ovStart;
-					range.format.setForeground(QBrush(Qt::transparent));
-					range.format.setUnderlineColor(Qt::transparent);
-					formats.append(range);
-				}
-			}
-
-			auto localLayout = QTextLayout(lineText, blockLayout->font().resolve(defaultFont));
-			auto opt = blockLayout->textOption();
-			opt.setWrapMode(QTextOption::NoWrap);
-			localLayout.setTextOption(opt);
-			localLayout.setFormats(formats);
-			localLayout.beginLayout();
-			auto localLine = localLayout.createLine();
-			if (localLine.isValid()) {
-				localLine.setLineWidth(line.width());
-				localLine.setPosition(QPointF(0., 0.));
-			}
-			localLayout.endLayout();
 
 			const auto blockRect = docLayout->blockBoundingRect(ml.block);
 			const auto origin = blockRect.topLeft() + shift;
-			const auto dx = localLine.isValid() ? (line.x() - localLine.x()) : line.x();
-			const auto dy = localLine.isValid() ? (line.ascent() - localLine.ascent()) : 0.;
+			auto localLayout = std::optional<QTextLayout>();
+			auto dx = qreal(0.);
+			auto dy = qreal(0.);
+			if (ml.masked) {
+				const auto blockPos = ml.block.position();
+				const auto lineStart = line.textStart();
+				const auto lineLen = line.textLength();
+				const auto lineEnd = lineStart + lineLen;
+				const auto lineText = ml.block.text().mid(lineStart, lineLen);
+
+				auto formats = QVector<QTextLayout::FormatRange>();
+				for (auto it = ml.block.begin(); !it.atEnd(); ++it) {
+					const auto frag = it.fragment();
+					if (!frag.isValid()) {
+						continue;
+					}
+					const auto fStart = frag.position() - blockPos;
+					const auto fEnd = fStart + frag.length();
+					const auto ovStart = std::max(fStart, lineStart);
+					const auto ovEnd = std::min(fEnd, lineEnd);
+					if (ovStart < ovEnd) {
+						auto range = QTextLayout::FormatRange();
+						range.start = ovStart - lineStart;
+						range.length = ovEnd - ovStart;
+						range.format = frag.charFormat();
+						formats.append(range);
+					}
+				}
+				for (const auto &extra : blockLayout->formats()) {
+					const auto ovStart = std::max(extra.start, lineStart);
+					const auto ovEnd = std::min(extra.start + extra.length, lineEnd);
+					if (ovStart < ovEnd) {
+						auto range = QTextLayout::FormatRange();
+						range.start = ovStart - lineStart;
+						range.length = ovEnd - ovStart;
+						range.format = extra.format;
+						formats.append(range);
+					}
+				}
+				for (const auto &sel : ctx.selections) {
+					const auto sStart = sel.cursor.selectionStart() - blockPos;
+					const auto sEnd = sel.cursor.selectionEnd() - blockPos;
+					const auto ovStart = std::max(sStart, lineStart);
+					const auto ovEnd = std::min(sEnd, lineEnd);
+					if (ovStart < ovEnd) {
+						auto range = QTextLayout::FormatRange();
+						range.start = ovStart - lineStart;
+						range.length = ovEnd - ovStart;
+						range.format = sel.format;
+						formats.append(range);
+					}
+				}
+				for (const auto &hr : hiddenRanges) {
+					const auto hStart = hr.start - blockPos;
+					const auto hEnd = hr.end - blockPos;
+					const auto ovStart = std::max(hStart, lineStart);
+					const auto ovEnd = std::min(hEnd, lineEnd);
+					if (ovStart < ovEnd) {
+						auto range = QTextLayout::FormatRange();
+						range.start = ovStart - lineStart;
+						range.length = ovEnd - ovStart;
+						range.format.setForeground(QBrush(Qt::transparent));
+						range.format.setUnderlineColor(Qt::transparent);
+						formats.append(range);
+					}
+				}
+
+				localLayout.emplace(
+					lineText,
+					blockLayout->font().resolve(defaultFont));
+				auto opt = blockLayout->textOption();
+				opt.setWrapMode(QTextOption::NoWrap);
+				localLayout->setTextOption(opt);
+				localLayout->setFormats(formats);
+				localLayout->beginLayout();
+				auto localLine = localLayout->createLine();
+				if (localLine.isValid()) {
+					localLine.setLineWidth(line.width());
+					localLine.setPosition(QPointF(0., 0.));
+				}
+				localLayout->endLayout();
+
+				dx = localLine.isValid() ? (line.x() - localLine.x()) : line.x();
+				dy = localLine.isValid() ? (line.ascent() - localLine.ascent()) : 0.;
+			}
 
 			const auto drawText = [&](
 					const QRectF &rect,
@@ -4800,14 +4844,14 @@ bool TextEditAnimator::handlePaint(QPaintEvent *e, bool hasPreedit) {
 				p.save();
 				p.setClipRect(QRectF(clipRect), Qt::IntersectClip);
 				p.setClipRect(rect.translated(offset), Qt::IntersectClip);
+				p.setOpacity(opacity);
+				p.translate(offset);
 				if (!textExclude.isEmpty()) {
 					p.setClipPath(textExclude, Qt::IntersectClip);
 				}
-				p.setOpacity(opacity);
-				p.translate(offset);
 				if (ml.masked) {
 					p.setPen(defaultPenColor);
-					localLayout.draw(
+					localLayout->draw(
 						&p,
 						QPointF(origin.x() + dx, origin.y() + line.y() + dy));
 				} else {
@@ -5089,6 +5133,11 @@ void LineEditAnimator::stepAnimation() {
 			_glyphs.erase(_glyphs.begin() + i);
 		}
 	}
+	const auto wasFlowing = (_tailStart >= 0);
+	if (_tailStart >= textLen) {
+		clearTail();
+	}
+	advanceTail(config, now);
 	const auto flowing = (_tailStart >= 0);
 	pruneGhosts(config, now);
 	_particles.step(now);
@@ -5109,7 +5158,7 @@ void LineEditAnimator::stepAnimation() {
 	const auto selDue = (_lastSelectionDelay == 0)
 		|| (_lastSelectionDelay > 0 && now >= _nextSelectionPaintTime);
 
-	if (flowing || glyphsExpired || (!useOverlay && (hasOverlay || hadInlineChange)) || caretDue || selDue) {
+	if (wasFlowing || glyphsExpired || (!useOverlay && (hasOverlay || hadInlineChange)) || caretDue || selDue) {
 		_edit->update();
 	}
 	if (useOverlay) {
@@ -5684,6 +5733,9 @@ void LineEditAnimator::paint(
 		}
 	}
 	pruneGhosts(config, now);
+	if (_tailStart >= int(text.size())) {
+		clearTail();
+	}
 	advanceTail(config, now);
 	_particles.step(now);
 
@@ -5725,6 +5777,12 @@ void LineEditAnimator::paint(
 		_caret.shiftBy(shiftDelta);
 		for (auto &g : _ghosts) {
 			g.rect.translate(shiftDelta);
+		}
+		if (_tailStart >= 0) {
+			_tailShift += (_hscroll - oldHscroll);
+			if (std::abs(_tailShift) < kFlowSettle) {
+				clearTail();
+			}
 		}
 	}
 
