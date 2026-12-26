@@ -13,12 +13,36 @@
 
 namespace Ui::Toast::internal {
 
+class Widget;
+
+// Only transitions use a snapshot so links and buttons stay native.
+class Presentation {
+public:
+	virtual ~Presentation() = default;
+	[[nodiscard]] virtual int widthFor(int natural) = 0;
+	[[nodiscard]] virtual QRect geometry(
+		QSize content,
+		float64 level,
+		bool hiding) = 0;
+	virtual void paint(QPainter &p, const QImage *content) = 0;
+
+	crl::time extraDuration = 0;
+};
+
+using PresentationFactory = Fn<std::unique_ptr<Presentation>(
+	not_null<Widget*>,
+	Config&)>;
+void SetPresentationFactory(PresentationFactory factory);
+
 class Widget final : public RpWidget {
 public:
 	Widget(QWidget *parent, Config &&config);
 
 	// shownLevel=1 completely visible, shownLevel=0 completely invisible
-	void setShownLevel(float64 shownLevel);
+	void setShownLevel(float64 shownLevel, bool hiding);
+	[[nodiscard]] crl::time animationDuration(bool hiding) const;
+	[[nodiscard]] Presentation *presentation() const;
+	[[nodiscard]] QImage contentSnapshot();
 
 	void parentResized();
 
@@ -32,6 +56,7 @@ private:
 	void toggleChildrenPaint(bool enable);
 	void scheduleChildrenPaintRestore();
 
+	const std::unique_ptr<Presentation> _presentation;
 	const not_null<const style::Toast*> _st;
 	RoundRect _roundRect;
 	RectPart _attach = RectPart::None;
@@ -46,6 +71,7 @@ private:
 	bool _childrenPaintDisabled : 1 = false;
 	bool _childrenPaintRestoreScheduled : 1 = false;
 	bool _adaptive : 1 = false;
+	bool _hiding : 1 = false;
 
 };
 

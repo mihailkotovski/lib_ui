@@ -41,7 +41,7 @@ Instance::Instance(
 		[=] { shownAnimationCallback(); },
 		0.,
 		1.,
-		_sliding ? _st->durationSlide : _st->durationFadeIn);
+		_sliding ? _st->durationSlide : _widget->animationDuration(false));
 }
 
 void SetDefaultParent(not_null<QWidget*> parent) {
@@ -96,7 +96,7 @@ base::weak_ptr<Instance> Show(const QString &text) {
 }
 
 void Instance::shownAnimationCallback() {
-	_widget->setShownLevel(_shownAnimation.value(_hiding ? 0. : 1.));
+	_widget->setShownLevel(_shownAnimation.value(_hiding ? 0. : 1.), _hiding);
 	if (!_shownAnimation.animating()) {
 		if (_hiding) {
 			hide();
@@ -105,12 +105,15 @@ void Instance::shownAnimationCallback() {
 }
 
 void Instance::hideAnimated() {
+	if (_hiding && _widget->presentation()) {
+		return;
+	}
 	_hiding = true;
 	_shownAnimation.start(
 		[=] { shownAnimationCallback(); },
 		1.,
 		0.,
-		_sliding ? _st->durationSlide : _st->durationFadeOut);
+		_sliding ? _st->durationSlide : _widget->animationDuration(true));
 }
 
 void Instance::hide() {

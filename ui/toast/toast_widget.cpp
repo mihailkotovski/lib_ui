@@ -20,6 +20,8 @@
 namespace Ui::Toast::internal {
 namespace {
 
+PresentationFactory Factory;
+
 [[nodiscard]] TextWithEntities ComputeText(const Config &config) {
 	auto result = config.text;
 	if (!config.title.isEmpty()) {
@@ -396,8 +398,15 @@ ContentLayoutMetrics Content::layoutMetrics() const {
 
 } // namespace
 
+void SetPresentationFactory(PresentationFactory factory) {
+	Factory = std::move(factory);
+}
+
 Widget::Widget(QWidget *parent, Config &&config)
 : RpWidget(parent)
+, _presentation((Factory && config.attach == RectPart::None)
+	? Factory(this, config)
+	: nullptr)
 , _st(config.st)
 , _roundRect(_st->radius, st::toastBg)
 , _attach(config.attach)
@@ -430,6 +439,20 @@ void Widget::parentResized() {
 	updateGeometry();
 }
 
+crl::time Widget::animationDuration(bool hiding) const {
+	return hiding ? _st->durationFadeOut : _st->durationFadeIn;
+}
+
+Presentation *Widget::presentation() const {
+	return _presentation.get();
+}
+
+QImage Widget::contentSnapshot() {
+	Expects(_presentation != nullptr);
+	paintToProxy();
+	return _shownProxy;
+}
+
 void Widget::updateGeometry() {
 	auto width = _st->maxWidth;
 	const auto natural = _content->naturalWidth();
@@ -437,11 +460,14 @@ void Widget::updateGeometry() {
 		? natural
 		: _content->widthNoMargins();
 	accumulate_min(width, contentWidth);
+	if (_presentation) {
+		width = _presentation->widthFor(contentWidth);
+	}
 	accumulate_min(
 		width,
 		parentWidget()->width() - _st->margin.left() - _st->margin.right());
 	width = std::max(width, 0);
-	if (_adaptive) {
+	if (_adaptive && !_presentation) {
 		width = FindNiceTooltipWidth(
 			0,
 			width,
@@ -453,6 +479,17 @@ void Widget::updateGeometry() {
 	_content->resizeToWidth(width);
 	const auto height = _content->heightNoMargins();
 	_content->move(0, 0);
+
+	if (_presentation) {
+		_updateShownGeometry = [=](float64 level) {
+			setGeometry(_presentation->geometry(
+				QSize(width, height),
+				level,
+				_hiding));
+		};
+		_updateShownGeometry(_shownLevel);
+		return;
+	}
 
 	const auto rect = QRect(0, 0, width, height);
 	const auto outer = parentWidget()->size();
@@ -496,12 +533,16 @@ void Widget::updateGeometry() {
 	_updateShownGeometry(_shownLevel);
 }
 
-void Widget::setShownLevel(float64 shownLevel) {
+void Widget::setShownLevel(float64 shownLevel, bool hiding) {
+	_hiding = hiding;
 	if (_shownLevel == shownLevel) {
 		return;
 	}
 	_shownLevel = shownLevel;
-	if (_attach != RectPart::None) {
+	if (_presentation) {
+		_updateShownGeometry(_shownLevel);
+		update();
+	} else if (_attach != RectPart::None) {
 		_updateShownGeometry(_shownLevel);
 	} else {
 		update();
@@ -515,7 +556,7 @@ void Widget::paintBackground(QPainter &p) {
 
 void Widget::paintToProxy() {
 	const auto ratio = devicePixelRatio();
-	const auto full = size() * ratio;
+	const auto full = (_presentation ? _content->size() : size()) * ratio;
 	if (_shownProxy.size() != full) {
 		_shownProxy = QImage(full, QImage::Format_ARGB32_Premultiplied);
 	}
@@ -523,7 +564,9 @@ void Widget::paintToProxy() {
 	_shownProxy.fill(Qt::transparent);
 
 	auto q = QPainter(&_shownProxy);
-	paintBackground(q);
+	if (!_presentation) {
+		paintBackground(q);
+	}
 
 	// Rendering `this` would re-enter our own paintEvent, which Qt reports
 	// as a recursive repaint, so the children are rendered one by one.
@@ -570,6 +613,17 @@ void Widget::scheduleChildrenPaintRestore() {
 
 void Widget::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
+
+	if (_presentation) {
+		if (_shownLevel < 1.) {
+			paintToProxy();
+			_presentation->paint(p, &_shownProxy);
+			disableChildrenPaintOnce();
+		} else {
+			_presentation->paint(p, nullptr);
+		}
+		return;
+	}
 
 	const auto opacity = (_attach == RectPart::None)
 		? _shownLevel
