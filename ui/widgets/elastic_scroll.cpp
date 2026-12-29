@@ -12,6 +12,9 @@
 #include "base/qt/qt_common_adapters.h"
 #include "styles/style_widgets.h"
 
+// OpexGram includes
+#include "opex/opex_scroll_bar.h"
+
 #include <QtGui/QWindow>
 #include <QtCore/QtMath>
 #include <QtWidgets/QApplication>
@@ -160,6 +163,12 @@ void ElasticScrollBar::toggle(bool shown, anim::type animated) {
 			_shown ? 1. : 0.,
 			_st.duration);
 	}
+	Opex::UpdateScrollBarState(this, {
+		.vertical = _vertical,
+		.scrollable = !_bar.isEmpty(),
+		.active = _shown || _over || _dragging,
+		.dragged = _dragging,
+	});
 	update();
 }
 
@@ -177,6 +186,12 @@ void ElasticScrollBar::toggleOver(bool over, anim::type animated) {
 			_over ? 1. : 0.,
 			_st.duration);
 	}
+	Opex::UpdateScrollBarState(this, {
+		.vertical = _vertical,
+		.scrollable = !_bar.isEmpty(),
+		.active = _shown || _over || _dragging,
+		.dragged = _dragging,
+	});
 	update();
 }
 
@@ -201,6 +216,12 @@ void ElasticScrollBar::toggleDragging(bool dragging, anim::type animated) {
 	} else {
 		startBarHighlightAnimation(wasHighlight);
 	}
+	Opex::UpdateScrollBarState(this, {
+		.vertical = _vertical,
+		.scrollable = !_bar.isEmpty(),
+		.active = _shown || _over || _dragging,
+		.dragged = _dragging,
+	});
 	update();
 }
 
@@ -242,6 +263,10 @@ void ElasticScrollBar::paintEvent(QPaintEvent *e) {
 		_shownAnimation.value(_shown ? 1. : 0.),
 		over);
 	if (shown < 1. / 255) {
+		return;
+	}
+	if (Opex::PaintScrollBar(
+			this, _st, _vertical, _area, _bar, { shown, over, barHighlight })) {
 		return;
 	}
 	QPainter p(this);
@@ -293,7 +318,7 @@ int ElasticScrollBar::scaleToBar(int change) const {
 }
 
 void ElasticScrollBar::mouseMoveEvent(QMouseEvent *e) {
-	toggleOverBar(_bar.contains(e->pos()));
+	toggleOverBar(Opex::ScrollThumbContains(_bar, e->pos(), _vertical));
 	if (_dragging && !_bar.isEmpty()) {
 		const auto position = e->globalPos();
 		const auto delta = position - _dragPosition;
@@ -362,6 +387,12 @@ void ElasticScrollBar::mouseReleaseEvent(QMouseEvent *e) {
 
 void ElasticScrollBar::resizeEvent(QResizeEvent *e) {
 	refreshGeometry();
+	Opex::UpdateScrollBarState(this, {
+		.vertical = _vertical,
+		.scrollable = !_bar.isEmpty(),
+		.active = _shown || _over || _dragging,
+		.dragged = _dragging,
+	});
 }
 
 bool ElasticScrollBar::eventHook(QEvent *e) {

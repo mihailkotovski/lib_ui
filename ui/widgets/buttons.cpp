@@ -23,6 +23,7 @@
 // OpexGram includes
 #include "opex/opex_button_icon.h"
 #include "opex/opex_expressive_ui.h"
+#include "opex/opex_scroll_bar.h"
 
 #include <algorithm>
 #include <cmath>
@@ -61,7 +62,9 @@ public:
 
 protected:
 	QImage prepareRippleMask() const override {
-		return Opex::RowRippleMask(size());
+		return Opex::RowRippleMask(
+			size(),
+			Opex::RowScrollSpace(this));
 	}
 
 };
@@ -244,7 +247,9 @@ QImage RippleButton::prepareRippleMask() const {
 	if (Opex::GetExpressiveUiConfig().rowHighlight
 		&& dynamic_cast<const SettingsButton*>(this)
 		&& !Opex::LookupGroupedRowState(this)) {
-		return Opex::HighlightRippleMask(size());
+		return Opex::HighlightRippleMask(
+			size(),
+			Opex::ScrollSpace(this));
 	}
 	return RippleAnimation::RectMask(size());
 }
@@ -1188,7 +1193,10 @@ void SettingsButton::paintEvent(QPaintEvent *e) {
 	const auto paintOver = (isOver() || isDown()) && !isDisabled();
 	if (const auto group = Opex::LookupGroupedRowState(this)) {
 		p.fillRect(e->rect(), _st.textBg);
-		const auto path = Opex::GroupedRowCardPath(rect(), *group);
+		const auto path = Opex::GroupedRowCardPath(
+			rect(),
+			*group,
+			Opex::ScrollSpace(this));
 		if (!path.isEmpty()) {
 			const auto attention = (_st.textFg->c == st::attentionButtonFg->c);
 			const auto colors = Opex::ComputeGroupedRowColors(
@@ -1234,7 +1242,8 @@ void SettingsButton::paintBg(
 	}
 	Opex::PaintRowBackground(
 		p, this->rect(), this, over, _st.textBg, _st.textBgOver->c,
-		Opex::HighlightAccent(_st.textFg->c, _st.textFgOver->c));
+		Opex::HighlightAccent(_st.textFg->c, _st.textFgOver->c),
+		Opex::RowScrollSpace(this));
 }
 
 void SettingsButton::paintText(QPainter &p, bool over, int outerw) const {
@@ -1348,7 +1357,8 @@ not_null<RippleButton*> CreateSimpleSettingsButton(
 		const auto paintOver = (result->isOver() || result->isDown())
 			&& !result->isDisabled();
 		Opex::PaintRowBackground(
-			p, result->rect(), result, paintOver, Qt::NoBrush, bg->c);
+			p, result->rect(), result, paintOver, Qt::NoBrush, bg->c, {},
+			Opex::RowScrollSpace(result));
 		result->paintRipple(p, 0, 0);
 	}, result->lifetime());
 	return result;

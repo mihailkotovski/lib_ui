@@ -12,6 +12,9 @@
 #include "base/qt/qt_common_adapters.h"
 #include "base/debug_log.h"
 
+// OpexGram includes
+#include "opex/opex_scroll_bar.h"
+
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QApplication>
 #include <QtGui/QGuiApplication>
@@ -135,6 +138,14 @@ void ScrollBar::setBottomSkip(int skip) {
 }
 
 void ScrollBar::updateBar(bool force) {
+	const auto guard = gsl::finally([&] {
+		Opex::UpdateScrollBarState(this, {
+			.vertical = _vertical,
+			.scrollable = !isHidden(),
+			.active = !_hiding || _over || _moving,
+			.dragged = _moving,
+		});
+	});
 	QRect newBar;
 	if (_connected->maximum() != _scrollMax) {
 		const auto oldMax = _scrollMax;
@@ -238,6 +249,12 @@ void ScrollBar::hideTimer() {
 		_hiding = true;
 		_a_opacity.start([this] { update(); }, 1., 0., _st->duration);
 	}
+	Opex::UpdateScrollBarState(this, {
+		.vertical = _vertical,
+		.scrollable = !isHidden(),
+		.active = !_hiding || _over || _moving,
+		.dragged = _moving,
+	});
 }
 
 ScrollArea *ScrollBar::area() {
@@ -257,6 +274,12 @@ void ScrollBar::setOver(bool over) {
 			_a_opacity.start([this] { update(); }, 0., 1., _st->duration);
 		}
 	}
+	Opex::UpdateScrollBarState(this, {
+		.vertical = _vertical,
+		.scrollable = !isHidden(),
+		.active = !_hiding || _over || _moving,
+		.dragged = _moving,
+	});
 }
 
 void ScrollBar::setOverBar(bool overbar) {
@@ -287,6 +310,12 @@ void ScrollBar::setMoving(bool moving) {
 			_hideTimer.callOnce(_hideIn);
 		}
 	}
+	Opex::UpdateScrollBarState(this, {
+		.vertical = _vertical,
+		.scrollable = !isHidden(),
+		.active = !_hiding || _over || _moving,
+		.dragged = _moving,
+	});
 }
 
 void ScrollBar::paintEvent(QPaintEvent *e) {
@@ -306,6 +335,16 @@ void ScrollBar::paintEvent(QPaintEvent *e) {
 	auto bar = anim::color(_st->barBg, _st->barBgOver, _a_barOver.value((_overbar || _moving) ? 1. : 0.));
 	bar.setAlpha(anim::interpolate(0, bar.alpha(), opacity));
 	const auto outer = QRect(deltal, deltat, width() - deltal - deltar, height() - deltat - deltab);
+	p.end();
+	if (Opex::PaintScrollBar(this, *_st, _vertical, outer, _bar, {
+			opacity,
+			_a_over.value((_over || _moving) ? 1. : 0.),
+			_a_barOver.value((_overbar || _moving) ? 1. : 0.),
+		})) {
+		return;
+	}
+	p.begin(this);
+	p.setPen(Qt::NoPen);
 	const auto radius = (_st->round < 0)
 		? (std::min(outer.width(), outer.height()) / 2.)
 		: _st->round;
@@ -330,6 +369,12 @@ void ScrollBar::hideTimeout(crl::time dt) {
 	if (!_moving) {
 		_hideTimer.callOnce(_hideIn);
 	}
+	Opex::UpdateScrollBarState(this, {
+		.vertical = _vertical,
+		.scrollable = !isHidden(),
+		.active = !_hiding || _over || _moving,
+		.dragged = _moving,
+	});
 }
 
 void ScrollBar::enterEventHook(QEnterEvent *e) {
@@ -350,7 +395,7 @@ void ScrollBar::leaveEventHook(QEvent *e) {
 }
 
 void ScrollBar::mouseMoveEvent(QMouseEvent *e) {
-	setOverBar(_bar.contains(e->pos()));
+	setOverBar(Opex::ScrollThumbContains(_bar, e->pos(), _vertical));
 	if (_moving) {
 		int delta = 0, barDelta = _vertical ? (area()->height() - _bar.height()) : (area()->width() - _bar.width());
 		if (barDelta > 0) {

@@ -394,15 +394,16 @@ void PaintHighlight(
 	p.fillPath(HighlightPath(bounds), anim::with_alpha(color, opacity));
 }
 
-QImage HighlightRippleMask(QSize size) {
+QImage HighlightRippleMask(QSize size, int skipRight) {
 	return Ui::RippleAnimation::MaskByDrawer(size, false, [&](QPainter &p) {
-		p.drawPath(HighlightPath(QRect(QPoint(), size)));
+		p.drawPath(HighlightPath(
+			QRect(QPoint(), size).adjusted(0, 0, -skipRight, 0)));
 	});
 }
 
-QImage RowRippleMask(QSize size) {
+QImage RowRippleMask(QSize size, int skipRight) {
 	return (GetExpressiveUiConfig().rowHighlight && !size.isEmpty())
-		? HighlightRippleMask(size)
+		? HighlightRippleMask(size, skipRight)
 		: Ui::RippleAnimation::RectMask(size);
 }
 
@@ -413,14 +414,21 @@ void PaintRowBackground(
 		bool selected,
 		const QBrush &base,
 		const QColor &over,
-		const QColor &accent) {
+		const QColor &accent,
+		int skipRight) {
 	if (!GetExpressiveUiConfig().rowHighlight) {
 		p.fillRect(bounds, selected ? QBrush(over) : base);
 		return;
 	}
 	p.fillRect(bounds, base);
 	const auto opacity = RowOpacity(p, bounds, row, selected);
-	PaintHighlight(p, bounds, base.color(), over, accent, opacity);
+	PaintHighlight(
+		p,
+		bounds.adjusted(0, 0, -skipRight, 0),
+		base.color(),
+		over,
+		accent,
+		opacity);
 }
 
 void SetGroupedRowState(QObject *row, GroupedRowState state) {
@@ -484,13 +492,18 @@ QRectF GroupedRowCardRect(const QRect &widgetRect) {
 
 QPainterPath GroupedRowCardPath(
 		const QRect &widgetRect,
-		const GroupedRowState &state) {
+		const GroupedRowState &state,
+		int skipRight) {
 	const auto outer = float64(style::ConvertScale(kGroupedRowOuterRadius));
 	const auto inner = float64(style::ConvertScale(kGroupedRowInnerRadius));
 	const auto topR = state.roundTop ? outer : inner;
 	const auto bottomR = state.roundBottom ? outer : inner;
+	const auto skip = std::max(
+		skipRight - style::ConvertScale(
+			kGroupedRowInsetX - kExpressiveHighlightInsetX),
+		0);
 	return ExpressiveRoundedRectPath(
-		GroupedRowCardRect(widgetRect),
+		GroupedRowCardRect(widgetRect.adjusted(0, 0, -skip, 0)),
 		topR,
 		topR,
 		bottomR,

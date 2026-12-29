@@ -17,6 +17,7 @@
 // OpexGram includes
 #include "opex/opex_expressive_ui.h"
 #include "opex/opex_popup_frost.h"
+#include "opex/opex_scroll_bar.h"
 
 
 namespace Ui::Menu {
@@ -206,7 +207,7 @@ void ItemBase::paintPopupBackground(
 		: 0.;
 	Opex::PaintHighlight(
 		p,
-		bounds,
+		bounds.adjusted(0, 0, -Opex::ScrollSpace(this), 0),
 		st.itemBg->c,
 		st.itemBgOver->c,
 		Opex::HighlightAccent(st.itemFg->c, st.itemFgOver->c),
@@ -226,7 +227,7 @@ QImage ItemBase::prepareRippleMask() const {
 	if (!isExpressivePopup() || size().isEmpty()) {
 		return Ui::RippleAnimation::RectMask(size());
 	}
-	return Opex::HighlightRippleMask(size());
+	return Opex::HighlightRippleMask(size(), Opex::ScrollSpace(this));
 }
 
 void ItemBase::enableMouseSelecting() {

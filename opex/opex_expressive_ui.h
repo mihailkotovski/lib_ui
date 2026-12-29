@@ -104,8 +104,8 @@ void PaintHighlight(
 	const QColor &over,
 	const QColor &accent,
 	float64 opacity);
-[[nodiscard]] QImage HighlightRippleMask(QSize size);
-[[nodiscard]] QImage RowRippleMask(QSize size);
+[[nodiscard]] QImage HighlightRippleMask(QSize size, int skipRight = 0);
+[[nodiscard]] QImage RowRippleMask(QSize size, int skipRight = 0);
 void PaintRowBackground(
 	QPainter &p,
 	const QRect &bounds,
@@ -113,7 +113,8 @@ void PaintRowBackground(
 	bool selected,
 	const QBrush &base,
 	const QColor &over,
-	const QColor &accent = {});
+	const QColor &accent = {},
+	int skipRight = 0);
 
 void SetGroupedRowState(QObject *row, GroupedRowState state);
 void ClearGroupedRowState(QObject *row);
@@ -128,6 +129,7 @@ void ClearGroupedRowState(QObject *row);
 [[nodiscard]] QRectF GroupedRowCardRect(const QRect &widgetRect);
 [[nodiscard]] QPainterPath GroupedRowCardPath(
 	const QRect &widgetRect,
-	const GroupedRowState &state);
+	const GroupedRowState &state,
+	int skipRight = 0);
 
 } // namespace Opex
