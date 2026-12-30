@@ -19,14 +19,8 @@ enum class ScrollBarStyle {
 	Classic,
 };
 
-enum class ScrollBarSpace {
-	Always,
-	Expand,
-};
-
 struct ScrollBarConfig {
 	ScrollBarStyle style = ScrollBarStyle::Edge;
-	ScrollBarSpace space = ScrollBarSpace::Always;
 
 	friend inline bool operator==(
 		const ScrollBarConfig &,
@@ -36,7 +30,6 @@ struct ScrollBarConfig {
 struct ScrollBarState {
 	bool vertical = true;
 	bool scrollable = false;
-	bool active = false;
 	bool dragged = false;
 };
 

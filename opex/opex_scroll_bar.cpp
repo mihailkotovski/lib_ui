@@ -19,7 +19,6 @@ namespace Opex {
 namespace {
 
 constexpr auto kSpace = 7;
-constexpr auto kSpaceDuration = crl::time(220);
 constexpr auto kDragDuration = crl::time(150);
 constexpr auto kColorBoost = 1.3;
 
@@ -27,12 +26,10 @@ constexpr auto kSpaceProperty = "opex_scroll_space";
 constexpr auto kDragProperty = "opex_scroll_drag";
 
 struct SpaceState {
-	Ui::Animations::Simple animation;
 	int target = 0;
 	int minimalWidth = 0;
 	bool reserved = false;
 	bool scrollable = false;
-	bool active = false;
 };
 
 struct DragState {
@@ -80,10 +77,9 @@ template <typename State>
 	if (config.style == ScrollBarStyle::Classic || style::RightToLeft()) {
 		return 0;
 	}
-	const auto shown = (config.space == ScrollBarSpace::Always)
-		? (state.scrollable || state.reserved)
-		: (state.scrollable && state.active);
-	return shown ? style::ConvertScale(kSpace) : 0;
+	return (state.scrollable || state.reserved)
+		? style::ConvertScale(kSpace)
+		: 0;
 }
 
 void RepaintContent(QWidget *scroll) {
@@ -96,25 +92,12 @@ void RepaintContent(QWidget *scroll) {
 	}
 }
 
-void RefreshSpace(QWidget *scroll, SpaceState &state, bool animated) {
-	const auto was = state.target;
+void RefreshSpace(QWidget *scroll, SpaceState &state) {
 	const auto now = TargetSpace(state);
-	if (was == now) {
+	if (state.target == now) {
 		return;
 	}
-	const auto from = state.animation.value(was);
 	state.target = now;
-	state.animation.stop();
-	if (animated
-		&& scroll->isVisible()
-		&& (GetScrollBarConfig().space == ScrollBarSpace::Expand)) {
-		state.animation.start(
-			[=] { RepaintContent(scroll); },
-			from,
-			now,
-			kSpaceDuration,
-			anim::easeOutCubic);
-	}
 	RepaintContent(scroll);
 }
 
@@ -190,7 +173,7 @@ void SetScrollBarConfig(const ScrollBarConfig &config) {
 	current = config;
 	for (const auto widget : QApplication::allWidgets()) {
 		if (const auto state = Lookup<SpaceState>(widget, kSpaceProperty)) {
-			RefreshSpace(widget, *state, false);
+			RefreshSpace(widget, *state);
 			for (const auto child : widget->findChildren<QWidget*>(
 					QString(),
 					Qt::FindDirectChildrenOnly)) {
@@ -218,8 +201,7 @@ void UpdateScrollBarState(QWidget *bar, ScrollBarState state) {
 	}
 	const auto space = Ensure<SpaceState>(scroll, kSpaceProperty);
 	space->scrollable = state.scrollable;
-	space->active = state.active;
-	RefreshSpace(scroll, *space, true);
+	RefreshSpace(scroll, *space);
 }
 
 bool PaintScrollBar(
@@ -310,15 +292,13 @@ void ReserveScrollSpace(QWidget *scroll, int minimalWidth) {
 	const auto state = Ensure<SpaceState>(scroll, kSpaceProperty);
 	state->reserved = true;
 	state->minimalWidth = minimalWidth;
-	RefreshSpace(scroll, *state, false);
+	RefreshSpace(scroll, *state);
 }
 
 int ScrollSpace(const QWidget *inside) {
 	for (auto widget = inside; widget; widget = widget->parentWidget()) {
 		if (const auto state = Lookup<SpaceState>(widget, kSpaceProperty)) {
-			return Narrow(widget, *state)
-				? 0
-				: qRound(state->animation.value(state->target));
+			return Narrow(widget, *state) ? 0 : state->target;
 		} else if (widget->isWindow()) {
 			break;
 		}

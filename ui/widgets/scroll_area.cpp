@@ -142,7 +142,6 @@ void ScrollBar::updateBar(bool force) {
 		Opex::UpdateScrollBarState(this, {
 			.vertical = _vertical,
 			.scrollable = !isHidden(),
-			.active = !_hiding || _over || _moving,
 			.dragged = _moving,
 		});
 	});
@@ -249,12 +248,6 @@ void ScrollBar::hideTimer() {
 		_hiding = true;
 		_a_opacity.start([this] { update(); }, 1., 0., _st->duration);
 	}
-	Opex::UpdateScrollBarState(this, {
-		.vertical = _vertical,
-		.scrollable = !isHidden(),
-		.active = !_hiding || _over || _moving,
-		.dragged = _moving,
-	});
 }
 
 ScrollArea *ScrollBar::area() {
@@ -274,12 +267,6 @@ void ScrollBar::setOver(bool over) {
 			_a_opacity.start([this] { update(); }, 0., 1., _st->duration);
 		}
 	}
-	Opex::UpdateScrollBarState(this, {
-		.vertical = _vertical,
-		.scrollable = !isHidden(),
-		.active = !_hiding || _over || _moving,
-		.dragged = _moving,
-	});
 }
 
 void ScrollBar::setOverBar(bool overbar) {
@@ -313,7 +300,6 @@ void ScrollBar::setMoving(bool moving) {
 	Opex::UpdateScrollBarState(this, {
 		.vertical = _vertical,
 		.scrollable = !isHidden(),
-		.active = !_hiding || _over || _moving,
 		.dragged = _moving,
 	});
 }
@@ -369,12 +355,6 @@ void ScrollBar::hideTimeout(crl::time dt) {
 	if (!_moving) {
 		_hideTimer.callOnce(_hideIn);
 	}
-	Opex::UpdateScrollBarState(this, {
-		.vertical = _vertical,
-		.scrollable = !isHidden(),
-		.active = !_hiding || _over || _moving,
-		.dragged = _moving,
-	});
 }
 
 void ScrollBar::enterEventHook(QEnterEvent *e) {

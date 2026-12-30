@@ -166,7 +166,6 @@ void ElasticScrollBar::toggle(bool shown, anim::type animated) {
 	Opex::UpdateScrollBarState(this, {
 		.vertical = _vertical,
 		.scrollable = !_bar.isEmpty(),
-		.active = _shown || _over || _dragging,
 		.dragged = _dragging,
 	});
 	update();
@@ -186,12 +185,6 @@ void ElasticScrollBar::toggleOver(bool over, anim::type animated) {
 			_over ? 1. : 0.,
 			_st.duration);
 	}
-	Opex::UpdateScrollBarState(this, {
-		.vertical = _vertical,
-		.scrollable = !_bar.isEmpty(),
-		.active = _shown || _over || _dragging,
-		.dragged = _dragging,
-	});
 	update();
 }
 
@@ -219,7 +212,6 @@ void ElasticScrollBar::toggleDragging(bool dragging, anim::type animated) {
 	Opex::UpdateScrollBarState(this, {
 		.vertical = _vertical,
 		.scrollable = !_bar.isEmpty(),
-		.active = _shown || _over || _dragging,
 		.dragged = _dragging,
 	});
 	update();
@@ -390,7 +382,6 @@ void ElasticScrollBar::resizeEvent(QResizeEvent *e) {
 	Opex::UpdateScrollBarState(this, {
 		.vertical = _vertical,
 		.scrollable = !_bar.isEmpty(),
-		.active = _shown || _over || _dragging,
 		.dragged = _dragging,
 	});
 }
