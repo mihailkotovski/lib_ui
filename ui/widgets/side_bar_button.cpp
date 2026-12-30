@@ -447,9 +447,6 @@ void SideBarButton::paintEvent(QPaintEvent *e) {
 			validateIconCache();
 			auto &image = _active ? _iconCacheActive : _iconCache;
 			p.drawImage(x, y, image);
-			if (_iconAnimated) {
-				image = QImage();
-			}
 		} else {
 			paintIcon(p, QPoint(x, y), width());
 		}
@@ -573,6 +570,7 @@ void SideBarButton::validateIconCache() {
 	auto &image = _active ? _iconCacheActive : _iconCache;
 	if (!image.isNull()
 		&& !_iconPainter
+		&& !_iconAnimated
 		&& (!Opex::PaintButtonIcon || (!isOver() && !isDown()))) {
 		return;
 	}

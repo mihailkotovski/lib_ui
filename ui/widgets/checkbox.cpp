@@ -248,7 +248,7 @@ void AbstractCheckView::setChecked(bool checked, anim::type animated) {
 				curve);
 			if (expressive) {
 				_expressiveAnimation.start(
-					[=] { if (_updateCallback) _updateCallback(); },
+					[] {},
 					0.,
 					1.,
 					duration,

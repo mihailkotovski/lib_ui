@@ -21,6 +21,7 @@
 #include <QtGui/QTextDocument>
 #include <QtGui/QTextFormat>
 #include <QtGui/QTextLayout>
+#include <QtGui/QWindow>
 #include <QtWidgets/QAbstractScrollArea>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QLineEdit>
@@ -42,6 +43,27 @@ constexpr auto kMaxGhosts = 160;
 constexpr auto kMaxAnimatedDeletionLength = 160;
 constexpr auto kMaxSnapshotClusters = 512;
 constexpr auto kMaxParticles = 400;
+constexpr auto kMaxGlyphImageSide = 1024;
+constexpr auto kMaxBlurScratchPixels = size_t(262144);
+
+template <typename T>
+void ReleaseVector(std::vector<T> &vec) {
+	std::vector<T>().swap(vec);
+}
+
+[[nodiscard]] bool WidgetWindowPaintable(const QWidget *widget) {
+	if (!widget || !widget->isVisible()) {
+		return false;
+	}
+	const auto window = widget->window();
+	if (!window || window->isMinimized()) {
+		return false;
+	}
+	if (const auto handle = window->windowHandle(); handle && !handle->isExposed()) {
+		return false;
+	}
+	return true;
+}
 constexpr auto kSweepFromChars = 5;
 constexpr auto kSweepBaseMs = crl::time(260);
 constexpr auto kSweepStepMs = crl::time(14);
@@ -589,6 +611,9 @@ struct ParticleMix {
 				| (sb >> 16);
 		}
 	}
+	if (tmp.capacity() > kMaxBlurScratchPixels) {
+		ReleaseVector(tmp);
+	}
 	return dst;
 }
 
@@ -608,7 +633,10 @@ void EnsureTextGlyphImage(Glyph &glyph, qreal dpr) {
 	const auto baseInImgPx = padPx + (glyph.baseline * dpr - std::floor(topPx));
 	const auto imgW = int(std::ceil(glyph.rect.width() * dpr)) + padPx * 2 + 2;
 	const auto imgH = int(std::ceil(glyph.rect.height() * dpr)) + padPx * 2 + 2;
-	if (imgW <= 0 || imgH <= 0) {
+	if (imgW <= 0
+		|| imgH <= 0
+		|| imgW > kMaxGlyphImageSide
+		|| imgH > kMaxGlyphImageSide) {
 		return;
 	}
 	auto img = QImage(imgW, imgH, QImage::Format_ARGB32_Premultiplied);
@@ -1581,24 +1609,27 @@ void BuildLineEditLayout(
 }
 
 // Qt rounds pure translations even with SmoothPixmapTransform.
-[[nodiscard]] QImage ShiftGlyphRows(const QImage &image, int weight) {
+[[nodiscard]] const QImage &ShiftGlyphRows(const QImage &image, int weight) {
 	if (!weight) {
 		return image;
 	}
-	auto result = QImage(image.size(), image.format());
-	result.setDevicePixelRatio(image.devicePixelRatio());
+	static auto scratch = QImage();
+	if (scratch.size() != image.size() || scratch.format() != image.format()) {
+		scratch = QImage(image.size(), image.format());
+	}
+	scratch.setDevicePixelRatio(image.devicePixelRatio());
 	for (auto y = 0; y != image.height(); ++y) {
 		const auto row = reinterpret_cast<const QRgb*>(image.constScanLine(y));
 		const auto above = reinterpret_cast<const QRgb*>(
 			image.constScanLine(std::max(0, y - 1)));
-		auto out = reinterpret_cast<QRgb*>(result.scanLine(y));
+		auto out = reinterpret_cast<QRgb*>(scratch.scanLine(y));
 		for (auto x = 0; x != image.width(); ++x) {
 			out[x] = anim::unshifted(
 				anim::shifted(row[x]) * (256 - weight)
 				+ anim::shifted(above[x]) * weight);
 		}
 	}
-	return result;
+	return scratch;
 }
 
 void PaintGlyphMotion(
@@ -1912,18 +1943,16 @@ void PaintParticleSample(
 	p.restore();
 }
 
-ParticleSystem::ParticleSystem()
-: _rng(std::random_device{}()) {
-	_items.reserve(128);
-}
+ParticleSystem::ParticleSystem() = default;
 
 void ParticleSystem::clear() {
-	_items.clear();
+	ReleaseVector(_items);
 	_lastStepTime = 0;
 }
 
 qreal ParticleSystem::rand01() {
-	return std::uniform_real_distribution<qreal>(0., 1.)(_rng);
+	thread_local auto rng = std::mt19937(std::random_device{}());
+	return std::uniform_real_distribution<qreal>(0., 1.)(rng);
 }
 
 qreal ParticleSystem::randRange(qreal minVal, qreal maxVal) {
@@ -2306,6 +2335,7 @@ bool ParticleSystem::step(crl::time now) {
 		}
 	}
 	if (_items.empty()) {
+		ReleaseVector(_items);
 		_lastStepTime = 0;
 	}
 	return !_items.empty();
@@ -3325,7 +3355,6 @@ void TextFlow::advance(const TextAnimationConfig &config, crl::time now) {
 
 TextEditAnimator::TextEditAnimator(not_null<QTextEdit*> edit)
 : _edit(edit)
-, _lastPlainText(edit->document()->toPlainText())
 , _lastScroll(
 	edit->horizontalScrollBar()->value(),
 	edit->verticalScrollBar()->value())
@@ -3334,7 +3363,7 @@ TextEditAnimator::TextEditAnimator(not_null<QTextEdit*> edit)
 	return _animation.animating();
 })
 , _wakeTimer([this] {
-	if (_edit->isVisible()) {
+	if (WidgetWindowPaintable(_edit)) {
 		repaintViewport();
 	}
 })
@@ -3347,10 +3376,13 @@ TextEditAnimator::TextEditAnimator(not_null<QTextEdit*> edit)
 	) | rpl::on_next([this] {
 		const auto &config = GetTextAnimationConfig();
 		if (!config.enabled || !isInScope(config)) {
-			_glyphs.clear();
-			_ghosts.clear();
+			ReleaseVector(_glyphs);
+			ReleaseVector(_ghosts);
 			_particles.clear();
-			_snapshot.clear();
+			ReleaseVector(_snapshot);
+			_lastPlainText.clear();
+			_lastPlainText.squeeze();
+			_lastPlainTextSynced = false;
 			_snapshotDirty = true;
 			_flow.clear();
 			_revealFrom = _revealTill = -1;
@@ -3367,7 +3399,7 @@ TextEditAnimator::TextEditAnimator(not_null<QTextEdit*> edit)
 				_selection.reset();
 			}
 			if (!config.ghosts) {
-				_ghosts.clear();
+				ReleaseVector(_ghosts);
 			}
 			if (!config.particles) {
 				_particles.clear();
@@ -3675,16 +3707,18 @@ void TextEditAnimator::repaintViewport() {
 }
 
 void TextEditAnimator::stepAnimation() {
-	if (!_edit->isVisible()) {
+	if (!WidgetWindowPaintable(_edit)) {
 		_animation.stop();
 		hideOverlay();
 		return;
 	}
 	const auto &config = GetTextAnimationConfig();
 	if (!config.enabled || !isInScope(config)) {
-		_glyphs.clear();
-		_ghosts.clear();
+		ReleaseVector(_glyphs);
+		ReleaseVector(_ghosts);
 		_particles.clear();
+		ReleaseVector(_snapshot);
+		_snapshotDirty = true;
 		_flow.clear();
 		_revealFrom = _revealTill = -1;
 		_caret.reset();
@@ -3754,6 +3788,12 @@ void TextEditAnimator::hideOverlay() {
 	if (_overlay) {
 		_overlay->hide();
 	}
+	if (_glyphs.empty() && _glyphs.capacity() > 0) {
+		ReleaseVector(_glyphs);
+	}
+	if (_ghosts.empty() && _ghosts.capacity() > 0) {
+		ReleaseVector(_ghosts);
+	}
 }
 
 void TextEditAnimator::scheduleHideOverlay() {
@@ -3815,9 +3855,11 @@ void TextEditAnimator::syncOverlay(bool force) {
 				paintOverlay(p, clip);
 			},
 			[this] {
-				_glyphs.clear();
-				_ghosts.clear();
+				ReleaseVector(_glyphs);
+				ReleaseVector(_ghosts);
 				_particles.clear();
+				ReleaseVector(_snapshot);
+				_snapshotDirty = true;
 				_lastOverlayDirtyRect = QRect();
 				_lastVpSize = QSize();
 				_overlayHasParticles = false;
@@ -3872,15 +3914,23 @@ void TextEditAnimator::syncTimers(crl::time nextDelay) {
 }
 
 void TextEditAnimator::clearGlyphs() {
-	_glyphs.clear();
-	_ghosts.clear();
+	ReleaseVector(_glyphs);
+	ReleaseVector(_ghosts);
 	_particles.clear();
-	_snapshot.clear();
+	ReleaseVector(_snapshot);
 	_snapshotDirty = true;
 	_flow.clear();
 	_revealFrom = _revealTill = -1;
 	_selection.reset();
-	_lastPlainText = _edit->document()->toPlainText();
+	const auto &config = GetTextAnimationConfig();
+	if (config.enabled && isInScope(config)) {
+		_lastPlainText = _edit->document()->toPlainText();
+		_lastPlainTextSynced = true;
+	} else {
+		_lastPlainText.clear();
+		_lastPlainText.squeeze();
+		_lastPlainTextSynced = false;
+	}
 	hideOverlay();
 }
 
@@ -3928,7 +3978,12 @@ void TextEditAnimator::onFocusChanged(bool focused) {
 	if (!focused && !isPreview()) {
 		_caret.reset();
 		_selection.reset();
+		ReleaseVector(_snapshot);
+		_snapshotDirty = true;
 		if (!hasOverlayContent()) {
+			ReleaseVector(_glyphs);
+			ReleaseVector(_ghosts);
+			_particles.clear();
 			syncTimers(-1);
 		}
 	} else {
@@ -4008,24 +4063,42 @@ void TextEditAnimator::spawnGlyphs(
 }
 
 void TextEditAnimator::onDocumentChanged(bool suppressAnimation, int insertionPosition) {
-	const auto newText = _edit->document()->toPlainText();
 	const auto &config = GetTextAnimationConfig();
 	const auto active = config.enabled && isInScope(config);
-	if (!active || suppressAnimation || (!_edit->isVisible() && !isPreview())) {
+	if (!active) {
+		ReleaseVector(_glyphs);
+		ReleaseVector(_ghosts);
+		_particles.clear();
+		ReleaseVector(_snapshot);
+		_lastPlainText.clear();
+		_lastPlainText.squeeze();
+		_lastPlainTextSynced = false;
+		_snapshotDirty = true;
+		_flow.clear();
+		_revealFrom = _revealTill = -1;
+		_selection.reset();
+		hideOverlay();
+		return;
+	}
+	const auto newText = _edit->document()->toPlainText();
+	if (!_lastPlainTextSynced
+		|| suppressAnimation
+		|| (!_edit->isVisible() && !isPreview())) {
 		_lastPlainText = newText;
-		if (suppressAnimation || !active) {
-			_glyphs.clear();
-			_ghosts.clear();
+		_lastPlainTextSynced = true;
+		if (suppressAnimation) {
+			ReleaseVector(_glyphs);
+			ReleaseVector(_ghosts);
 			_particles.clear();
 			_selection.reset();
 			hideOverlay();
 		}
 		_flow.clear();
 		_revealFrom = _revealTill = -1;
-		if (active) {
+		if (_edit->isVisible() || isPreview()) {
 			captureSnapshot();
 		} else {
-			_snapshot.clear();
+			ReleaseVector(_snapshot);
 			_snapshotDirty = true;
 		}
 		return;
@@ -4423,19 +4496,30 @@ bool TextEditAnimator::handlePaint(QPaintEvent *e, bool hasPreedit) {
 		&& NeedsNativeSelection(_edit->textCursor());
 	if (!inScope || nativeSelection || hasPreedit || _edit->isReadOnly()) {
 		if (!inScope || nativeSelection) {
-			_glyphs.clear();
-			_ghosts.clear();
+			ReleaseVector(_glyphs);
+			ReleaseVector(_ghosts);
 			_particles.clear();
+			if (!inScope) {
+				ReleaseVector(_snapshot);
+				_lastPlainText.clear();
+				_lastPlainText.squeeze();
+				_lastPlainTextSynced = false;
+				_snapshotDirty = true;
+			}
 			_flow.clear();
 			_revealFrom = _revealTill = -1;
 			_caret.reset();
 			_selection.reset();
 			syncTimers(-1);
 		} else if (!_glyphs.empty()) {
-			_glyphs.clear();
+			ReleaseVector(_glyphs);
 		}
 		scheduleHideOverlay();
 		return false;
+	}
+	if (!_lastPlainTextSynced) {
+		_lastPlainText = _edit->document()->toPlainText();
+		_lastPlainTextSynced = true;
 	}
 
 	const auto now = crl::now();
@@ -4938,7 +5022,7 @@ LineEditAnimator::LineEditAnimator(not_null<QLineEdit*> edit)
 	return _animation.animating();
 })
 , _wakeTimer([this] {
-	if (_edit->isVisible()) {
+	if (WidgetWindowPaintable(_edit)) {
 		repaintEdit();
 	}
 })
@@ -4953,8 +5037,8 @@ LineEditAnimator::LineEditAnimator(not_null<QLineEdit*> edit)
 	) | rpl::on_next([this] {
 		const auto &config = GetTextAnimationConfig();
 		if (!config.enabled || !isInScope(config)) {
-			_glyphs.clear();
-			_ghosts.clear();
+			ReleaseVector(_glyphs);
+			ReleaseVector(_ghosts);
 			_particles.clear();
 			_caret.reset();
 			_selection.reset();
@@ -4969,7 +5053,7 @@ LineEditAnimator::LineEditAnimator(not_null<QLineEdit*> edit)
 				_selection.reset();
 			}
 			if (!config.ghosts) {
-				_ghosts.clear();
+				ReleaseVector(_ghosts);
 			}
 			if (!config.particles) {
 				_particles.clear();
@@ -5100,15 +5184,15 @@ void LineEditAnimator::repaintEdit() {
 }
 
 void LineEditAnimator::stepAnimation() {
-	if (!_edit->isVisible()) {
+	if (!WidgetWindowPaintable(_edit)) {
 		_animation.stop();
 		hideOverlay();
 		return;
 	}
 	const auto &config = GetTextAnimationConfig();
 	if (!config.enabled || !isInScope(config)) {
-		_glyphs.clear();
-		_ghosts.clear();
+		ReleaseVector(_glyphs);
+		ReleaseVector(_ghosts);
 		_particles.clear();
 		clearTail();
 		_caret.reset();
@@ -5186,6 +5270,12 @@ void LineEditAnimator::hideOverlay() {
 	if (_overlay) {
 		_overlay->hide();
 	}
+	if (_glyphs.empty() && _glyphs.capacity() > 0) {
+		ReleaseVector(_glyphs);
+	}
+	if (_ghosts.empty() && _ghosts.capacity() > 0) {
+		ReleaseVector(_ghosts);
+	}
 }
 
 void LineEditAnimator::scheduleHideOverlay() {
@@ -5252,8 +5342,8 @@ void LineEditAnimator::syncOverlay(bool force) {
 				paintOverlay(p, clip);
 			},
 			[this] {
-				_glyphs.clear();
-				_ghosts.clear();
+				ReleaseVector(_glyphs);
+				ReleaseVector(_ghosts);
 				_particles.clear();
 				_lastOverlayDirtyRect = QRect();
 				_lastContentSize = QSize();
@@ -5327,6 +5417,9 @@ void LineEditAnimator::onFocusChanged(bool focused) {
 		_caret.reset();
 		_selection.reset();
 		if (!hasOverlayContent()) {
+			ReleaseVector(_glyphs);
+			ReleaseVector(_ghosts);
+			_particles.clear();
 			syncTimers(-1);
 		}
 	} else {

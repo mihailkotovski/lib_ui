@@ -13,6 +13,7 @@ namespace Opex {
 
 void EnablePopupFrost(not_null<Ui::PopupMenu*> menu, int blur, int opacity);
 void PreparePopupFrost(not_null<Ui::PopupMenu*> menu, Ui::PopupMenu *parent);
+void ClearPopupFrostImage(not_null<Ui::PopupMenu*> menu);
 [[nodiscard]] bool HasPopupFrost(const QWidget *widget);
 void PaintPopupFrost(
 	QPainter &p,

@@ -148,8 +148,8 @@ private:
 	[[nodiscard]] qreal randRange(qreal minVal, qreal maxVal);
 
 	std::vector<DeletionParticle> _items;
-	std::mt19937 _rng;
 	crl::time _lastStepTime = 0;
+
 };
 
 class SmoothCaret {
@@ -355,6 +355,7 @@ private:
 
 	const not_null<QTextEdit*> _edit;
 	QString _lastPlainText;
+	bool _lastPlainTextSynced = false;
 	QPoint _lastScroll;
 	std::vector<AnimatingGlyph> _glyphs;
 	std::vector<GhostGlyph> _ghosts;

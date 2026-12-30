@@ -185,7 +185,7 @@ void ItemBase::paintPopupBackground(
 		const style::Menu &st,
 		const QRect &bounds,
 		bool selected) const {
-	const auto frost = Opex::HasPopupFrost(this);
+	const auto frost = _menu && _menu->isPopupMenu() && Opex::HasPopupFrost(this);
 	if (!isExpressivePopup()) {
 		if (frost) {
 			if (selected) {

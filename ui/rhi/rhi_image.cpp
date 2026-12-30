@@ -16,6 +16,7 @@ void Image::setImage(QImage image, QSize subimage) {
 	Expects(subimage.width() <= image.width()
 		&& subimage.height() <= image.height());
 
+	_storage = QImage();
 	_image = std::move(image);
 	_subimage = subimage.isValid() ? subimage : _image.size();
 }
@@ -97,6 +98,7 @@ void Image::upload(QRhi *rhi, QRhiResourceUpdateBatch *rub) {
 
 void Image::destroy() {
 	invalidate();
+	_storage = QImage();
 	delete _sampler;
 	_sampler = nullptr;
 	delete _texture;
@@ -119,6 +121,7 @@ void Image::upload(QRhi *, QRhiResourceUpdateBatch *) {
 
 void Image::destroy() {
 	invalidate();
+	_storage = QImage();
 	_cacheKey = 0;
 	_textureSize = QSize();
 }

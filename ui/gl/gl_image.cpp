@@ -70,6 +70,7 @@ void Image::setImage(QImage image, QSize subimage) {
 	Expects(subimage.width() <= image.width()
 		&& subimage.height() <= image.height());
 
+	_storage = QImage();
 	_image = std::move(image);
 	_subimage = subimage.isValid() ? subimage : _image.size();
 }
@@ -132,6 +133,7 @@ void Image::bind(QOpenGLFunctions &f) {
 
 void Image::destroy(QOpenGLFunctions *f) {
 	invalidate();
+	_storage = QImage();
 	_textures.destroy(f);
 	_cacheKey = 0;
 	_textureSize = QSize();

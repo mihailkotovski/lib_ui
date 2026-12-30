@@ -32,7 +32,7 @@ Separator::Separator(
 	) | rpl::on_next([=] {
 		auto p = QPainter(this);
 
-		if (!Opex::HasPopupFrost(this)) {
+		if (!parent->isPopupMenu() || !Opex::HasPopupFrost(this)) {
 			p.fillRect(0, 0, width(), _height, _bg);
 		} else {
 			p.setOpacity(0.55);

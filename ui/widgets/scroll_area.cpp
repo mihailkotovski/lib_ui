@@ -312,25 +312,24 @@ void ScrollBar::paintEvent(QPaintEvent *e) {
 	auto opacity = _a_opacity.value(_hiding ? 0. : 1.);
 	if (opacity == 0.) return;
 
-	QPainter p(this);
 	auto deltal = _vertical ? _st->deltax : 0, deltar = _vertical ? _st->deltax : 0;
 	auto deltat = _vertical ? 0 : _st->deltax, deltab = _vertical ? 0 : _st->deltax;
-	p.setPen(Qt::NoPen);
-	auto bg = anim::color(_st->bg, _st->bgOver, _a_over.value((_over || _moving) ? 1. : 0.));
-	bg.setAlpha(anim::interpolate(0, bg.alpha(), opacity));
-	auto bar = anim::color(_st->barBg, _st->barBgOver, _a_barOver.value((_overbar || _moving) ? 1. : 0.));
-	bar.setAlpha(anim::interpolate(0, bar.alpha(), opacity));
+	const auto over = _a_over.value((_over || _moving) ? 1. : 0.);
+	const auto barOver = _a_barOver.value((_overbar || _moving) ? 1. : 0.);
 	const auto outer = QRect(deltal, deltat, width() - deltal - deltar, height() - deltat - deltab);
-	p.end();
 	if (Opex::PaintScrollBar(this, *_st, _vertical, outer, _bar, {
 			opacity,
-			_a_over.value((_over || _moving) ? 1. : 0.),
-			_a_barOver.value((_overbar || _moving) ? 1. : 0.),
+			over,
+			barOver,
 		})) {
 		return;
 	}
-	p.begin(this);
+	QPainter p(this);
 	p.setPen(Qt::NoPen);
+	auto bg = anim::color(_st->bg, _st->bgOver, over);
+	bg.setAlpha(anim::interpolate(0, bg.alpha(), opacity));
+	auto bar = anim::color(_st->barBg, _st->barBgOver, barOver);
+	bar.setAlpha(anim::interpolate(0, bar.alpha(), opacity));
 	const auto radius = (_st->round < 0)
 		? (std::min(outer.width(), outer.height()) / 2.)
 		: _st->round;

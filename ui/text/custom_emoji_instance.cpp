@@ -180,7 +180,7 @@ std::optional<Cache> Cache::FromSerialized(
 	if (header.version != kCacheVersion
 		|| size != requestedSize
 		|| header.frames <= 0
-		|| header.frames >= kMaxFrames
+		|| header.frames > kMaxFrames
 		|| header.length <= 0
 		|| header.length > (size * size * header.frames * sizeof(int32))
 		|| (serialized.size() != sizeof(CacheHeader)
@@ -366,7 +366,7 @@ void Cache::finish() {
 			}
 		}
 	}
-	if (const auto perLine = zero * _size) {
+	if (const auto perLine = zero * _size * 4) {
 		auto dst = dstData
 			+ (rows - 1) * dstPerLine * _size
 			+ (columns - zero) * _size * 4;
@@ -375,6 +375,7 @@ void Cache::finish() {
 			dst += dstPerLine;
 		}
 	}
+	base::take(_images);
 }
 
 PaintFrameResult Cache::paintCurrentFrame(
@@ -502,7 +503,7 @@ void Renderer::frameReady(
 	}
 	if (const auto count = generator->count()) {
 		if (!_cache.frames()) {
-			_cache.reserve(std::max(count, kMaxFrames));
+			_cache.reserve(std::min(count, kMaxFrames));
 		}
 	}
 	const auto current = _cache.currentFrame();

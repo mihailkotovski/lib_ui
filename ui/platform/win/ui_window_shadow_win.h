@@ -91,6 +91,7 @@ private:
 	HWND _handles[4] = { nullptr };
 	HDC _contexts[4] = { nullptr };
 	HBITMAP _bitmaps[4] = { nullptr };
+	HGDIOBJ _oldBitmaps[4] = { nullptr };
 	HDC _screenContext = nullptr;
 	int _widthMax = 0;
 	int _heightMax = 0;
@@ -100,6 +101,7 @@ private:
 	BYTE _g = 0;
 	BYTE _b = 0;
 	COLORREF _noKeyColor = RGB(255, 255, 255);
+	rpl::lifetime _lifetime;
 
 };
 

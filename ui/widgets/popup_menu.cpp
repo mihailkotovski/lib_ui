@@ -838,6 +838,7 @@ void PopupMenu::hideFinished() {
 	_hiding = false;
 	_a_show.stop();
 	_cache = QPixmap();
+	Opex::ClearPopupFrostImage(this);
 	_animatePhase = AnimatePhase::Hidden;
 	if (!isHidden()) {
 		hide();
@@ -1422,6 +1423,9 @@ void PopupMenu::stashContent(Fn<void(not_null<PopupMenu*>)> fillNew) {
 		object_ptr<Menu::Menu>(_scroll.data(), _st.menu),
 		_st.scrollPadding);
 	_menu = wrap->entity();
+	if (Opex::HasPopupFrost(this)) {
+		_menu->setAttribute(Qt::WA_OpaquePaintEvent, false);
+	}
 	_scroll->setOwnedWidget(std::move(wrap));
 	setupMenuWidget();
 

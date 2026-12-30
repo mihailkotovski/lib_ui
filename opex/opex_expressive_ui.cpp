@@ -7,6 +7,7 @@
 #include "styles/palette.h"
 
 #include <QtCore/QObject>
+#include <QtCore/QPointer>
 #include <QtCore/QVariant>
 #include <QtWidgets/QWidget>
 #include <rpl/event_stream.h>
@@ -82,6 +83,7 @@ constexpr auto kGroupedRowProperty = "opex_grouped_row";
 
 struct RowHover {
 	const void *row = nullptr;
+	crl::time lastSwitchAt = 0;
 	QRect dirty;
 	Ui::Animations::Simple animation;
 };
@@ -108,12 +110,23 @@ struct RowHover {
 		hover = std::make_shared<RowHover>();
 		widget->setProperty(kProperty, QVariant::fromValue(hover));
 	}
-	hover->dirty = p.worldTransform().mapRect(bounds);
+	const auto mapped = p.worldTransform().mapRect(bounds);
 	if (hover->row != row) {
+		const auto now = crl::now();
+		if (hover->row && now == hover->lastSwitchAt) {
+			return 1.;
+		}
 		hover->row = row;
-		StartHighlightAnimation(hover->animation, [widget, state = hover.get()] {
-			widget->update(state->dirty);
+		hover->lastSwitchAt = now;
+		hover->dirty = mapped;
+		const auto guard = QPointer<QWidget>(widget);
+		StartHighlightAnimation(hover->animation, [guard, state = hover.get()] {
+			if (const auto target = guard.data()) {
+				target->update(state->dirty);
+			}
 		});
+	} else {
+		hover->dirty = mapped;
 	}
 	return hover->animation.value(1.);
 }

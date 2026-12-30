@@ -50,7 +50,7 @@ WindowShadow::WindowShadow(not_null<RpWidget*> window, QColor color)
 		destroy();
 		_handle = reinterpret_cast<HWND>(id);
 		create();
-	}, window->lifetime());
+	}, _lifetime);
 }
 
 WindowShadow::~WindowShadow() {
@@ -90,6 +90,10 @@ bool WindowShadow::working() const {
 void WindowShadow::destroy() {
 	for (int i = 0; i < 4; ++i) {
 		if (_contexts[i]) {
+			if (_oldBitmaps[i]) {
+				SelectObject(_contexts[i], _oldBitmaps[i]);
+				_oldBitmaps[i] = nullptr;
+			}
 			DeleteDC(_contexts[i]);
 			_contexts[i] = nullptr;
 		}
@@ -142,6 +146,8 @@ void WindowShadow::create() {
 	};
 
 	_metaSize = _fullsize + 2 * _shift;
+	_alphas.clear();
+	_colors.clear();
 	_alphas.reserve(_metaSize);
 	_colors.reserve(_metaSize * _metaSize);
 	for (auto j = 0; j != _metaSize; ++j) {
@@ -161,14 +167,16 @@ void WindowShadow::create() {
 	}
 	_size = _alphas.size() - 2 * _shift;
 
-	Gdiplus::GdiplusStartupInput gdiplusStartupInput;
-	ULONG_PTR gdiplusToken;
-	Gdiplus::Status gdiRes = Gdiplus::GdiplusStartup(
-		&gdiplusToken,
-		&gdiplusStartupInput,
-		NULL);
+	static const auto gdiInitialized = [] {
+		Gdiplus::GdiplusStartupInput gdiplusStartupInput;
+		ULONG_PTR gdiplusToken = 0;
+		return Gdiplus::GdiplusStartup(
+			&gdiplusToken,
+			&gdiplusStartupInput,
+			NULL) == Gdiplus::Ok;
+	}();
 
-	if (gdiRes != Gdiplus::Ok) {
+	if (!gdiInitialized) {
 		return;
 	}
 
@@ -234,10 +242,11 @@ void WindowShadow::create() {
 		const auto height = (i % 2) ? _heightMax : _size;
 		_bitmaps[i] = CreateCompatibleBitmap(_screenContext, width, height);
 		if (!_bitmaps[i]) {
+			destroy();
 			return;
 		}
 
-		SelectObject(_contexts[i], _bitmaps[i]);
+		_oldBitmaps[i] = SelectObject(_contexts[i], _bitmaps[i]);
 	}
 	updateColor();
 }
@@ -399,9 +408,12 @@ void WindowShadow::update(Changes changes, WINDOWPOS *pos) {
 				_widthMax *= 2;
 			} while (w > _widthMax);
 			for (int i = 0; i < 4; i += 2) {
+				if (_oldBitmaps[i]) {
+					SelectObject(_contexts[i], _oldBitmaps[i]);
+				}
 				DeleteObject(_bitmaps[i]);
 				_bitmaps[i] = CreateCompatibleBitmap(_screenContext, _widthMax, _size);
-				SelectObject(_contexts[i], _bitmaps[i]);
+				_oldBitmaps[i] = SelectObject(_contexts[i], _bitmaps[i]);
 			}
 			initCorners(Direction::Horizontal);
 		}
@@ -449,9 +461,12 @@ void WindowShadow::update(Changes changes, WINDOWPOS *pos) {
 				_heightMax *= 2;
 			} while (h > _heightMax);
 			for (int i = 1; i < 4; i += 2) {
+				if (_oldBitmaps[i]) {
+					SelectObject(_contexts[i], _oldBitmaps[i]);
+				}
 				DeleteObject(_bitmaps[i]);
 				_bitmaps[i] = CreateCompatibleBitmap(_contexts[i], _size, _heightMax);
-				SelectObject(_contexts[i], _bitmaps[i]);
+				_oldBitmaps[i] = SelectObject(_contexts[i], _bitmaps[i]);
 			}
 			initCorners(Direction::Vertical);
 		}

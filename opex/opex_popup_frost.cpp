@@ -26,6 +26,7 @@ namespace Opex {
 namespace {
 
 constexpr auto kProperty = "opexPopupFrost";
+constexpr auto kHasImageProperty = "opexPopupFrostReady";
 constexpr auto kDownscale = 4;
 
 [[nodiscard]] QImage Capture(
@@ -88,17 +89,33 @@ void PreparePopupFrost(not_null<Ui::PopupMenu*> menu, Ui::PopupMenu *parent) {
 	const auto source = parent ? parent : menu.get();
 	auto frost = source->property(kProperty).value<PopupFrost>();
 	if (!frost.owner || !menu->useTransparency()) {
+		menu->setProperty(kHasImageProperty, false);
 		return;
 	}
 	const auto guard = QPointer<Ui::PopupMenu>(menu.get());
 	frost.image = Capture(menu, frost);
 	if (guard) {
+		const auto ready = !frost.image.isNull();
 		guard->setProperty(kProperty, QVariant::fromValue(frost));
+		guard->setProperty(kHasImageProperty, ready);
+	}
+}
+
+void ClearPopupFrostImage(not_null<Ui::PopupMenu*> menu) {
+	menu->setProperty(kHasImageProperty, false);
+	const auto variant = menu->property(kProperty);
+	if (!variant.isValid()) {
+		return;
+	}
+	auto frost = variant.value<PopupFrost>();
+	if (!frost.image.isNull()) {
+		frost.image = QImage();
+		menu->setProperty(kProperty, QVariant::fromValue(frost));
 	}
 }
 
 bool HasPopupFrost(const QWidget *widget) {
-	return !widget->window()->property(kProperty).value<PopupFrost>().image.isNull();
+	return widget->window()->property(kHasImageProperty).toBool();
 }
 
 void PaintPopupFrost(
